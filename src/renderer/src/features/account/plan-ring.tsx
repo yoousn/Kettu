@@ -8,7 +8,6 @@ import { limitsForModel, modelOptionForValue } from '@shared/plan-limits'
 import type { AgentId, ConfigOption } from '@shared/thread'
 import { Icon, Popover } from '@renderer/components/affect/app-shell'
 import { LimitViewSwitch } from '@renderer/components/plan-limit-view'
-import { PlanRings } from '@renderer/components/plan-rings'
 import { HoverCard, HoverCardContent, HoverCardTrigger } from '@renderer/components/ui/hover-card'
 import { useLimitView } from '@renderer/hooks/use-limit-view'
 import {
@@ -287,15 +286,6 @@ function useShownPlanTarget(): ShownPlanTarget {
   return { ...target, key, model }
 }
 
-/** Rings that fit 20 px, by how many there are. */
-function ringSizes(count: number): { stroke: number; gap: number } {
-  if (count <= 1) return { stroke: 2.5, gap: 0 }
-  if (count === 2) return { stroke: 2.2, gap: 1.2 }
-  if (count === 3) return { stroke: 1.8, gap: 1 }
-  const scale = 4 / count
-  return { stroke: 1.5 * scale, gap: 0.75 * scale }
-}
-
 /** A balance in its currency, or in its own units, such as credits, by their shown name. */
 function balanceText(
   balance: Omit<ProviderBalance, 'label'>,
@@ -423,6 +413,12 @@ export function PlanRing() {
     setOpen(!open)
   }
 
+  const worstLevel = windows.some((w) => w.level === 'bad')
+    ? 'bad'
+    : windows.some((w) => w.level === 'warn')
+      ? 'warn'
+      : 'ok'
+
   return (
     <span className="kettu-plan-ring">
       <HoverCard
@@ -449,17 +445,15 @@ export function PlanRing() {
           {balance ? (
             <span className="tabular text-small text-secondary">{balanceText(balance, units)}</span>
           ) : (
-            <PlanRings
-              rings={[...windows].reverse().map((w) => ({
-                id: w.id,
-                percent: shownPercent(w.percent, view),
-                level: w.level,
-              }))}
-              size={20}
-              {...ringSizes(windows.length)}
-              track="neutral"
-              className="size-5"
-            />
+            <span
+              className={cn(
+                'inline-flex items-center justify-center',
+                worstLevel === 'bad' && 'text-limit-bad',
+                worstLevel === 'warn' && 'text-limit-warn',
+              )}
+            >
+              <Icon icon={PieChartIcon} size={16} />
+            </span>
           )}
         </HoverCardTrigger>
         <HoverCardContent
