@@ -847,29 +847,30 @@ export const css = /* css */ `
 .ui-ts__action-label { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ui-ts__action:hover { background: var(--ui-ts-button-hover); }
 
-/* Close: a small round button on the corner, shown on hover and focus */
+/* Close: clearly visible round button pinned to the top-right corner of the active toast */
 .ui-ts__close {
   position: absolute;
-  top: -7px;
-  left: -7px;
-  z-index: 1;
+  top: -8px;
+  right: -8px;
+  left: auto;
+  z-index: 2;
   display: grid;
   place-items: center;
-  width: 20px;
-  height: 20px;
+  width: 22px;
+  height: 22px;
   border-radius: 50%;
   background: var(--ui-ts-card);
-  box-shadow: 0 0 0 1px var(--ui-ts-line), 0 1px 3px rgba(0, 0, 0, 0.08);
-  color: var(--ui-ts-muted);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--ui-ts-ink) 22%, var(--ui-ts-line)), 0 2px 6px rgba(0, 0, 0, 0.14);
+  color: var(--ui-ts-text);
   opacity: 0;
-  transform: scale(0.8);
-  transition: opacity 160ms ease, transform 200ms var(--ui-ts-ease), color 160ms ease;
+  transform: scale(0.85);
+  transition: opacity 160ms ease, transform 180ms var(--ui-ts-ease), background-color 140ms ease, color 140ms ease;
 }
 .ui-ts__close::before { content: ""; position: absolute; inset: -6px; }
-.ui-ts__close:hover { color: var(--ui-ts-ink); }
-.ui-ts__toast:not([data-behind]):hover .ui-ts__close,
-.ui-ts__toast:not([data-behind]):focus-within .ui-ts__close { opacity: 1; transform: none; }
-.ui-ts__glyph { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
+.ui-ts__close:hover { background: var(--ui-ts-button-hover); color: var(--ui-ts-ink); transform: scale(1.08); }
+.ui-ts__toast:not([data-behind]) .ui-ts__close { opacity: 1; transform: none; }
+.ui-ts__toast:not([data-behind]) .ui-ts__close:hover { transform: scale(1.08); }
+.ui-ts__glyph { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; }
 
 /* The timer as a hairline – it stops whenever the timer does */
 .ui-ts__timer {
@@ -905,7 +906,7 @@ export const css = /* css */ `
 /* Touch screens: a visible close button with a big hit area, a taller action button */
 @media (hover: none) and (pointer: coarse) {
   .ui-ts__toast:not([data-behind]) .ui-ts__close { opacity: 1; transform: none; }
-  .ui-ts__close { width: 24px; height: 24px; top: -8px; left: -8px; }
+  .ui-ts__close { width: 24px; height: 24px; top: -8px; right: -8px; left: auto; }
   .ui-ts__close::before { inset: -8px; }
   .ui-ts__action { height: 36px; margin: -8px -2px -8px 0; padding: 0 14px; border-radius: 10px; font-size: 13px; }
 }

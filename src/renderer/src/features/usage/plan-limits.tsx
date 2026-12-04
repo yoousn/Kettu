@@ -11,10 +11,10 @@ import type { AgentId } from '@shared/thread'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { LimitViewSwitch } from '@renderer/components/plan-limit-view'
-import { PlanRings } from '@renderer/components/plan-rings'
 import { HoverCard, HoverCardContent, HoverCardTrigger } from '@renderer/components/ui/hover-card'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { useHostInfo } from '@renderer/features/session/composer/host-info'
+import { PlanPart } from '@renderer/features/session/composer/usage'
 import { HostIcon } from '@renderer/features/settings/remote-parts'
 import { countdown, planReset } from '@renderer/features/sidebar/plan-usage'
 import { useLimitView } from '@renderer/hooks/use-limit-view'
@@ -25,9 +25,7 @@ import {
   limitShort,
   longAgo,
   monthDayTime,
-  planAmount,
   planBalance,
-  resetDay,
   resetTime,
   shortAgo,
 } from '@renderer/lib/format'
@@ -48,7 +46,6 @@ import { useHostName } from '@renderer/stores/window-host'
 import {
   planColumns,
   resetsAhead,
-  ringStroke,
   usageCards,
   windowPace,
   type CardRing,
@@ -59,13 +56,10 @@ import {
 import { SpendResetDialog } from './spend-reset'
 import { wholePercent } from './text'
 
-const RINGS = 80
 /** A reading this old says on its card how long ago it was taken. */
 const STALE = 60 * 60_000
 const HOUR = 60 * 60_000
 const DAY = 24 * HOUR
-/** Up to this many windows, each gets a second line with its reset. */
-const TWO_LINES = 2
 
 /** A time ahead in one unit or two at most, rounded to the hour past one: "42m", "2h", "1d 5h". */
 function roughly(ms: number): string {
@@ -164,7 +158,6 @@ function HostPlanLimits({ used }: { used: Readonly<Record<string, readonly Agent
       if (!currentKeys.has(key)) expiredRef.current.delete(key)
     }
   }, [away, expiredTokens])
-  const view = useLimitView()
   const named = shownHosts.length > 1
   const read = Math.max(0, ...cards.map((card) => card.readAt ?? 0))
   const locale = currentLocale()
@@ -192,9 +185,6 @@ function HostPlanLimits({ used }: { used: Readonly<Record<string, readonly Agent
   const near = hidden.filter((card) =>
     card.rings.some((ring) => ring.level === 'warn' || ring.level === 'bad'),
   ).length
-  const paced =
-    view === 'used' &&
-    cards.some((card) => card.rings.some((ring) => windowPace(ring.limit, now) !== null))
   const head = [
     cards.length > 0 ? t('limits.accounts', { count: cards.length }) : null,
     read > 0 ? t('limits.read', { ago: longAgo(read, now) }) : null,
@@ -205,12 +195,6 @@ function HostPlanLimits({ used }: { used: Readonly<Record<string, readonly Agent
         <h2 id="plan-limits-title">{t('limits.title')}</h2>
         {head.length > 0 && <span className="k-u-meta">{head.join(' · ')}</span>}
         <span className="k-u-sec__keys">
-          {paced && (
-            <span className="k-u-key">
-              <PassedKey />
-              {t('limits.passedKey')}
-            </span>
-          )}
           {note && (
             <span className="k-u-key" title={note}>
               <Icon icon={InformationCircleIcon} size={13} />
@@ -247,19 +231,6 @@ function HostPlanLimits({ used }: { used: Readonly<Record<string, readonly Agent
         </button>
       )}
     </section>
-  )
-}
-
-/** The legend's ring: its track, the part passed a step darker, and a short use. */
-function PassedKey() {
-  return (
-    <PlanRings
-      rings={[{ id: 'key', percent: 25, level: 'ok', passed: 0.62 }]}
-      size={13}
-      stroke={2.6}
-      gap={0}
-      className="k-u-key__ring"
-    />
   )
 }
 
@@ -436,18 +407,16 @@ function PlanCard({ card, named, now }: { card: UsageCard; named: boolean; now: 
         )}
       </div>
       {card.state === 'reading' ? (
-        <div aria-busy className="k-u-plan__body">
+        <div aria-busy className="k-u-plan__body k-u-plan__body--waves">
           <span className="sr-only">{t('limits.reading')}</span>
-          <span aria-hidden className="k-u-rings--empty" data-reading />
           <span aria-hidden className="k-u-plan__reading">
-            <span className="k-u-bone" style={{ width: '80%' }} />
-            <span className="k-u-bone" style={{ width: '60%' }} />
+            <span className="k-u-bone" style={{ width: '85%' }} />
+            <span className="k-u-bone" style={{ width: '65%' }} />
             {balanceRows}
           </span>
         </div>
       ) : card.rings.length === 0 ? (
-        <div className="k-u-plan__body">
-          <span aria-hidden className="k-u-rings--empty" />
+        <div className="k-u-plan__body k-u-plan__body--waves">
           <span className="flex min-w-0 flex-1 flex-col gap-1">
             <span className="k-u-plan__none" data-failed={failed || undefined}>
               {failed ? t('limits.neverRead') : t('limits.notYet')}
@@ -456,33 +425,17 @@ function PlanCard({ card, named, now }: { card: UsageCard; named: boolean; now: 
           </span>
         </div>
       ) : (
-        <div className="k-u-plan__body">
-          <PlanRings
-            rings={[...card.rings].reverse().map((ring) => ({
-              id: ring.limit.window,
-              percent: shownPercent(ring.percent, view),
-              level: ring.level,
-              passed: view === 'used' ? windowPace(ring.limit, now)?.passed : null,
-            }))}
-            size={RINGS}
-            {...ringStroke(card.rings.length, RINGS)}
-            className="k-u-rings"
+        <div className="k-u-plan__body k-u-plan__body--waves">
+          <PlanPart
+            limits={card.rings.map((ring) => ring.limit)}
+            account={null}
+            showHeader={false}
           />
-          <div className="k-u-plan__lines" data-two={card.rings.length <= TWO_LINES || undefined}>
-            {card.rings.map((ring) => (
-              <WindowLine
-                key={ring.limit.window}
-                ring={ring}
-                now={now}
-                second={card.rings.length <= TWO_LINES}
-              />
-            ))}
-            {failed && card.readAt !== null && (
-              <span className="k-u-plan__last">
-                {t('limits.lastRead', { ago: longAgo(card.readAt, now) })}
-              </span>
-            )}
-          </div>
+          {failed && card.readAt !== null && (
+            <span className="k-u-plan__last">
+              {t('limits.lastRead', { ago: longAgo(card.readAt, now) })}
+            </span>
+          )}
         </div>
       )}
       {resets?.error && <span className="k-u-plan__last">{t(`resets.error.${resets.error}`)}</span>}
@@ -642,68 +595,6 @@ function PlanCard({ card, named, now }: { card: UsageCard; named: boolean; now: 
         </HoverCardContent>
       </HoverCard>
     </>
-  )
-}
-
-/**
- * A window's line: its short name and percentage, or when it comes back once used up. With room,
- * a second line says when it resets; one that runs out before its reset at its pace says when,
- * in the error color, in place of that line or as a second line of its own.
- */
-function WindowLine({ ring, now, second }: { ring: CardRing; now: number; second: boolean }) {
-  const { t } = useTranslation('usage')
-  const view = useLimitView()
-  const name = limitLabel(ring.limit)
-  const resetsAt = ring.limit.resetsAt
-  const reset = resetsAt === null ? null : planReset(resetsAt, now)
-  const pace = ring.reached ? null : windowPace(ring.limit, now)
-  const out =
-    pace?.outAt != null && resetsAt !== null
-      ? t('limits.outIn', { time: roughly(pace.outAt - now), day: resetDay(resetsAt, now) })
-      : null
-  const unit =
-    ring.limit.amount?.unit === 'credits'
-      ? t('limits.units.credits')
-      : ring.limit.amount?.unit === 'requests'
-        ? t('limits.units.premiumRequests')
-        : ring.limit.amount?.unit
-  const below = out ?? (second ? reset : null)
-  return (
-    <div className="k-u-plan__window">
-      <span className="k-u-plan__line">
-        <span aria-hidden className="k-u-plan__win">
-          {limitShort(ring.limit, ' · ')}
-        </span>
-        <b aria-hidden className="k-num" data-level={ring.level}>
-          {ring.reached && resetsAt! > now
-            ? t('limits.backIn', { time: countdown(resetsAt! - now)! })
-            : `${shownPercent(ring.percent, view)}%`}
-        </b>
-        {reset && !below && <small aria-hidden>{reset}</small>}
-        <span className="sr-only">
-          {t(view === 'left' ? 'limits.windowLeft' : 'limits.windowUsed', {
-            window: name,
-            percent: shownPercent(ring.percent, view),
-          })}
-          {` ${out ?? reset ?? ''}`}
-        </span>
-      </span>
-      {below && (
-        <span aria-hidden className="k-u-plan__below" data-out={out !== null || undefined}>
-          {below}
-        </span>
-      )}
-      {ring.limit.amount && (
-        <span className="k-u-plan__amount">
-          {planAmount(
-            ring.limit.amount.used,
-            ring.limit.amount.total,
-            ring.limit.amount.unit,
-            unit ?? ring.limit.amount.unit,
-          )}
-        </span>
-      )}
-    </div>
   )
 }
 

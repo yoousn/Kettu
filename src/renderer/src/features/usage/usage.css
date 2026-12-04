@@ -626,8 +626,20 @@
   gap: 14px;
   min-width: 0;
 }
+.k-u-plan__body--waves {
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
+  gap: 6px;
+}
+@container (max-width: 245px) {
+  .k-u-plan__body--waves .kettu-limit {
+    padding: 7px 8px;
+  }
+}
 .k-u-plan[data-failed] .k-u-rings,
-.k-u-plan[data-failed] .k-u-plan__line {
+.k-u-plan[data-failed] .k-u-plan__line,
+.k-u-plan[data-failed] .k-u-plan__body--waves {
   opacity: 0.5;
 }
 .k-u-rings--empty {
