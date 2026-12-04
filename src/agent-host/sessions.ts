@@ -85,6 +85,7 @@ import {
   canEditAt,
   hasAgentOutput,
   isOwnPrompt,
+  lastSwitchAt,
   promptLine,
   promptOccurrence,
   turnsFrom,
@@ -23807,12 +23808,7 @@ export class SessionManager {
     if (live.prepared || live.first || live.heldFirst || live.rewinding || live.switchingBranch) {
       throw new HostError('busy', t('rewind.starting'))
     }
-    const agent = this.deps.agents.name(live.record.agentId)
     const agentCaps = this.deps.agents.status(live.record.agentId).capabilities
-    if (!agentCaps.rewind) {
-      throw new HostError('restricted', t('rewind.unsupported', { agent }))
-    }
-    if (live.record.noRewind) throw new HostError('restricted', t('rewind.olderThread'))
     const editable = (): boolean => {
       const at = live.thread.order.indexOf(entryId)
       return at >= 0 && canEditAt(live.thread, at)
@@ -23824,6 +23820,9 @@ export class SessionManager {
     if (!editable()) throw new HostError('restricted', t('rewind.notEligible'))
     const entry = live.thread.byId[entryId] as Extract<ThreadEntry, { kind: 'user' }>
     const at = live.thread.order.indexOf(entryId)
+    const switchAt = lastSwitchAt(live.thread)
+    const canUseNativeAgentRewind =
+      !live.record.noRewind && (switchAt < 0 || at > switchAt) && !entry.steered
     const point: RewindPoint = {
       ref: entry.agentRef ?? null,
       text: promptLine(entry.content),
@@ -23844,19 +23843,37 @@ export class SessionManager {
       previewAside[0] !== undefined &&
       previewAside[0].pos >= priorCutBefore
     const effectiveFileMode: 'keep' | 'revert' =
-      filesMode ?? (agentCaps.rewindFiles ? 'revert' : 'keep')
+      filesMode ?? (agentCaps.rewindFiles && canUseNativeAgentRewind ? 'revert' : 'keep')
     let filesReverted = false
     let filesWarning: string | undefined
     let fileBackup: GitTurnSnapshot | undefined = priorBefore?.fileBackup
+    let didNativeStage = false
+    let unstagedPrior = false
     // When rewinding an entry added after an already-pending cut (e.g. a failed send while
     // rewound), keep the earlier staged cut instead of trying to stage an unsent prompt.
     if (!afterPriorBefore && effectiveFileMode === 'revert') {
       const previewEntries = previewAside.map(({ entry: item }) => item)
-      const nativeRewinder = await this.fileRewinder(live)
-      if (nativeRewinder) {
-        await this.stageRewind(live, point, previewEntries)
-        filesReverted = true
-      } else {
+      let stagedNatively = false
+      if (canUseNativeAgentRewind) {
+        const nativeRewinder = await this.fileRewinder(live).catch(() => null)
+        if (nativeRewinder) {
+          try {
+            await this.stageRewind(live, point, previewEntries)
+            stagedNatively = true
+            didNativeStage = true
+            filesReverted = true
+          } catch (error) {
+            this.deps.diagnostics.log(
+              'warn',
+              `Native file rewind fell back to best-effort for ${live.id}: ${agentError(error).message}`,
+            )
+          }
+        }
+      } else if (priorBefore?.nativeStaged) {
+        await this.unstageRewind(live).catch(() => {})
+        unstagedPrior = true
+      }
+      if (!stagedNatively) {
         const outcome = await this.revertFilesForRewind(live, entryId, previewEntries)
         if (outcome.backup && !fileBackup) fileBackup = outcome.backup
         if (outcome.reverted) filesReverted = true
@@ -23884,6 +23901,8 @@ export class SessionManager {
     const currentUsage = live.thread.session.usage
     const finalFileMode: 'keep' | 'revert' =
       prior?.fileMode === 'revert' || effectiveFileMode === 'revert' ? 'revert' : 'keep'
+    const forceFreshSession = Boolean(prior?.forceFreshSession || !canUseNativeAgentRewind)
+    const nativeStaged = Boolean((!unstagedPrior && prior?.nativeStaged) || didNativeStage)
     live.record.rewound = {
       entryId: afterPrior ? prior.entryId : entryId,
       turns: turnsFrom(live.thread, at) + (prior?.turns ?? 0),
@@ -23892,6 +23911,8 @@ export class SessionManager {
       point: afterPrior ? prior.point : point,
       fileMode: finalFileMode,
       ...(fileBackup ? { fileBackup } : {}),
+      ...(forceFreshSession ? { forceFreshSession: true } : {}),
+      ...(nativeStaged ? { nativeStaged: true } : {}),
       ...(carry ? { carry } : {}),
       ...(stowed ? { lastTurn: stowed } : {}),
     }
@@ -24120,22 +24141,27 @@ export class SessionManager {
       throw busyError(live.thread.session.status)
     }
     let filesRestored = false
-    if (rewound.fileMode !== 'keep') {
-      const nativeRewinder = await this.fileRewinder(live)
-      if (nativeRewinder) {
+    if (rewound.nativeStaged) {
+      try {
         await this.unstageRewind(live)
         filesRestored = true
-      } else if (rewound.fileBackup) {
-        const workDir = this.workFolder(live.id)
-        if (workDir) {
-          const res = await restoreGitSnapshot(
-            workDir,
-            rewound.fileBackup,
-            this.snapshotExec.exec,
-            this.deps.platform,
-          )
-          if (res.status === 'restored') filesRestored = true
-        }
+      } catch (error) {
+        this.deps.diagnostics.log(
+          'warn',
+          `Native unstageRewind failed during putBack for ${live.id}: ${agentError(error).message}`,
+        )
+      }
+    }
+    if (rewound.fileMode !== 'keep' && rewound.fileBackup) {
+      const workDir = this.workFolder(live.id)
+      if (workDir) {
+        const res = await restoreGitSnapshot(
+          workDir,
+          rewound.fileBackup,
+          this.snapshotExec.exec,
+          this.deps.platform,
+        )
+        if (res.status === 'restored') filesRestored = true
       }
     }
     if (live.record.rewound !== rewound || live.setAside !== aside) {
@@ -24200,20 +24226,6 @@ export class SessionManager {
     this.persist(live)
     this.touch(live.id)
     this.checkpoint(live)
-  }
-
-  /**
-   * 当底层智能体历史确认缺失目标回退点时，自动撤销已损坏的回退挂起态并放回原对话，
-   * 避免后续每一轮发送都重复命中同一错误而卡死会话。
-   */
-  private async restoreFailedRewind(
-    live: Live,
-    record: SessionRecord,
-    rewound: RewoundRecord,
-  ): Promise<void> {
-    await this.unstageRewind(live).catch(() => {})
-    if (live.record !== record || record.rewound !== rewound) return
-    this.restoreRewoundState(live, rewound)
   }
 
   /**
@@ -24292,26 +24304,20 @@ export class SessionManager {
     const { record } = live
     const rewound = record.rewound
     if (!rewound) return
-    const agent = this.deps.agents.name(record.agentId)
     let from = record.acpSessionId
     let cut: RewoundSession = { sessionId: from }
     let carriedOnCut = false
+    const currentAt = live.turn?.entryId ? live.thread.order.indexOf(live.turn.entryId) : -1
+    const priorIds = currentAt >= 0 ? live.thread.order.slice(0, currentAt) : live.thread.order
+    const hasPriorTurns = priorIds.some((id) => live.thread.byId[id]?.kind === 'user')
     if (from !== '') {
       const runtime = await this.deps.agents.ensureReady(record.agentId)
       const { connection } = runtime
-      if (!runtime.init.capabilities.rewind) {
-        throw new HostError('restricted', t('rewind.unsupported', { agent }))
-      }
-      if (!connection.rewindSession) {
-        // ACP / generic fallback rewind: replace the backing session with a fresh one and carry
+      if (!connection.rewindSession || rewound.forceFreshSession) {
+        // Fallback / cross-takeover rewind: replace the backing session with a fresh one and carry
         // the truncated conversation into the next prompt via Kettu's handover context.
         cut = { sessionId: '' }
-        const currentAt = live.turn?.entryId ? live.thread.order.indexOf(live.turn.entryId) : -1
-        const priorIds =
-          currentAt >= 0 ? live.thread.order.slice(0, currentAt) : live.thread.order
-        if (priorIds.some((id) => live.thread.byId[id]?.kind === 'user')) {
-          carriedOnCut = true
-        }
+        if (hasPriorTurns) carriedOnCut = true
       } else {
         if (connection.rewindsOpen) {
           await this.connect(live)
@@ -24328,41 +24334,23 @@ export class SessionManager {
             )
           } catch (error) {
             const asideEntries = (live.setAside ?? []).map(({ entry }) => entry)
-            // Cutting before the very first prompt always starts from a fresh empty session, so a
-            // missing transcript (e.g. a first turn cancelled or hung before flushing) can cut cleanly.
-            const currentAt = live.turn?.entryId ? live.thread.order.indexOf(live.turn.entryId) : -1
-            const priorIds =
-              currentAt >= 0 ? live.thread.order.slice(0, currentAt) : live.thread.order
-            const hasPriorTurns = priorIds.some((id) => live.thread.byId[id]?.kind === 'user')
             if (error instanceof RewindPointMissingError && !hasPriorTurns) {
               cut = { sessionId: '' }
             } else if (
-              // Only treat a missing rewind point as "agent is already before this cut" when the
-              // set-aside suffix has no agent-recorded output (e.g. a trailing turn that failed before
-              // entering the agent's own history).
               error instanceof RewindPointMissingError &&
               asideEntries.length > 0 &&
               !hasAgentOutput(asideEntries)
             ) {
               cut = { sessionId: from }
-            } else if (error instanceof RewindPointMissingError) {
-              // 底层历史确已缺失目标回退点：清除坏回退挂起态并恢复原对话，给出可操作兜底提示。
-              if (live.record === record && record.rewound === rewound) {
-                await this.restoreFailedRewind(live, record, rewound)
-              }
-              const mapped = agentError(error)
-              throw new HostError(
-                mapped.code,
-                t('rewind.failedMissing', { reason: mapped.message }),
-                mapped.data,
-              )
             } else {
-              const mapped = agentError(error)
-              throw new HostError(
-                mapped.code,
-                t('rewind.failed', { reason: mapped.message }),
-                mapped.data,
+              // Native session could not locate/cut this point (e.g. compacted or legacy turn):
+              // gracefully fall back to a fresh session carrying the remaining conversation.
+              this.deps.diagnostics.log(
+                'warn',
+                `Native rewindSession failed for ${live.id}, falling back to fresh session + handover: ${agentError(error).message}`,
               )
+              cut = { sessionId: '' }
+              if (hasPriorTurns) carriedOnCut = true
             }
           }
         }
@@ -24373,6 +24361,9 @@ export class SessionManager {
     if (record.turnSnapshots) {
       for (const id of aside) delete record.turnSnapshots[id]
       if (Object.keys(record.turnSnapshots).length === 0) delete record.turnSnapshots
+    }
+    if (record.carried && aside.has(record.carried.entryId)) {
+      delete record.carried
     }
     if (record.memorySentAt && aside.has(record.memorySentAt)) {
       delete record.memorySentTo
@@ -24388,6 +24379,7 @@ export class SessionManager {
         delete record.memorySentTo
         delete record.suggestRoute
         delete record.promptPrefixSnapshot
+        delete record.noRewind
       } else {
         if (record.systemPromptSentTo === from) record.systemPromptSentTo = cut.sessionId
         if (record.memorySentTo === from) record.memorySentTo = cut.sessionId
@@ -24408,13 +24400,21 @@ export class SessionManager {
       if (patches.length > 0) this.emit(live, patches)
       this.update(live, {
         acpSessionId: cut.sessionId || null,
+        ...(cut.sessionId === '' && live.thread.session.noRewind ? { noRewind: false } : {}),
         ...(live.thread.session.status === 'ready' ? { status: 'closed' } : {}),
       })
     }
-    if (rewound.carry) {
-      record.carry = carriedOnCut ? { ...rewound.carry, fromTurn: 1 } : rewound.carry
-    } else if (carriedOnCut) {
-      record.carry = { entryId: RECOVERED_CARRY_ID, fromTurn: 1 }
+    const carryValid =
+      rewound.carry !== undefined &&
+      (rewound.carry.entryId === RECOVERED_CARRY_ID ||
+        live.thread.byId[rewound.carry.entryId] !== undefined)
+    if (carriedOnCut) {
+      record.carry =
+        carryValid && rewound.carry
+          ? { ...rewound.carry, fromTurn: 1 }
+          : { entryId: RECOVERED_CARRY_ID, fromTurn: 1 }
+    } else if (carryValid && rewound.carry) {
+      record.carry = rewound.carry
     }
     delete record.rewound
     live.setAside = null

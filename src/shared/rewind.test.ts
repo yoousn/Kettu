@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { hasAgentOutput } from './rewind'
+import { canEditAt, hasAgentOutput, turnsFrom } from './rewind'
 import type { StopReason, ThreadEntry } from './thread'
 
 const userEntry = (id = 'e:1', text = 'hello'): ThreadEntry => ({
@@ -76,5 +76,42 @@ describe('hasAgentOutput', () => {
     for (const output of outputs) {
       expect(hasAgentOutput([userEntry(), output, turnEnd('cancelled')])).toBe(true)
     }
+  })
+})
+
+describe('canEditAt and turnsFrom', () => {
+  it('allows editing any own user prompt across takeovers and steered prompts', () => {
+    const entries: ThreadEntry[] = [
+      { kind: 'user', id: 'u1', content: [{ type: 'text', text: 'before takeover' }] },
+      {
+        kind: 'takeover',
+        id: 'tk1',
+        agentId: 'opencode',
+        turns: 1,
+        omitted: 0,
+        carried: '',
+        after: 'u1',
+      },
+      { kind: 'user', id: 'u2', content: [{ type: 'text', text: 'steered msg' }], steered: true },
+      { kind: 'user', id: 'u3', content: [{ type: 'text', text: 'after takeover' }] },
+      {
+        kind: 'user',
+        id: 'u4',
+        content: [{ type: 'text', text: 'agent report' }],
+        from: { sessionId: 's2', title: 'child' },
+      },
+      { kind: 'user', id: 'u5', content: [{ type: 'text', text: 'kettu msg' }], kettu: true },
+    ]
+    const thread = {
+      order: entries.map((e) => e.id),
+      byId: Object.fromEntries(entries.map((e) => [e.id, e])),
+    }
+    expect(canEditAt(thread, 0)).toBe(true)
+    expect(canEditAt(thread, 1)).toBe(false)
+    expect(canEditAt(thread, 2)).toBe(true)
+    expect(canEditAt(thread, 3)).toBe(true)
+    expect(canEditAt(thread, 4)).toBe(false)
+    expect(canEditAt(thread, 5)).toBe(false)
+    expect(turnsFrom(thread, 2)).toBeGreaterThanOrEqual(1)
   })
 })
