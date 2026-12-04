@@ -1,0 +1,5 @@
+# Generated binaries, unpacked trees, and runtime logs stay local.
+*.asar
+*.asar.*
+*.log
+unpacked-*/
