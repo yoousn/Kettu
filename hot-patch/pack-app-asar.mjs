@@ -193,17 +193,64 @@ async function main() {
     const newHeader = { files: {} };
     const keptEntries = [];
 
-    // Keep everything except 'out' verbatim from the pristine official app.asar.
+    // Keep everything except 'out' and 'package.json' verbatim from the pristine official app.asar.
     for (const [topKey, topNode] of Object.entries(baseHeader.files)) {
-      if (topKey === "out") continue;
+      if (topKey === "out" || topKey === "package.json") continue;
       const cloned = JSON.parse(JSON.stringify(topNode));
       newHeader.files[topKey] = cloned;
       collectPackedFromHeader(cloned, topKey, keptEntries);
     }
     keptEntries.sort((a, b) => a.origOffset - b.origOffset);
 
+    // Stamp package.json version from nearest upstream vX.Y.Z tag (or KETTU_PATCH_VERSION) so
+    // Electron's About dialog and updater reflect the rebased upstream release (e.g. 0.1.49).
+    let targetVersion = process.env.KETTU_PATCH_VERSION?.trim() || "";
+    if (!targetVersion) {
+      try {
+        const tag = execSync('git describe --tags --abbrev=0 --match "v[0-9]*"', {
+          cwd: REPO_DIR,
+          encoding: "utf8",
+        }).trim();
+        targetVersion = tag.replace(/^v/i, "");
+      } catch {}
+    }
+    const basePkgNode = baseHeader.files["package.json"];
+    if (!basePkgNode || basePkgNode.offset === undefined) {
+      throw new Error("Base app.asar is missing package.json");
+    }
+    const rawPkgBuf = Buffer.alloc(basePkgNode.size);
+    fs.readSync(baseFd, rawPkgBuf, 0, basePkgNode.size, baseHeaderSize + Number(basePkgNode.offset));
+    let pkgBuf = rawPkgBuf;
+    let stampedVersion = null;
+    try {
+      const pkg = JSON.parse(rawPkgBuf.toString("utf8"));
+      stampedVersion = pkg.version ?? null;
+      if (targetVersion && pkg.version !== targetVersion) {
+        console.log(`Stamping package.json version: ${pkg.version} -> ${targetVersion}`);
+        pkg.version = targetVersion;
+        pkgBuf = Buffer.from(JSON.stringify(pkg, null, 2) + "\n", "utf8");
+        stampedVersion = targetVersion;
+      }
+    } catch (err) {
+      console.warn("Could not parse base package.json; keeping original bytes:", err);
+    }
+    const pkgNode = {
+      size: pkgBuf.length,
+      offset: "0",
+      integrity: computeAsarIntegrity(pkgBuf),
+    };
+    newHeader.files["package.json"] = pkgNode;
+
     // Build replacement 'out' subtree from E:\项目\Kettu\out
-    const diskEntries = [];
+    const diskEntries = [
+      {
+        kind: "buffer",
+        relPath: "package.json",
+        node: pkgNode,
+        buffer: pkgBuf,
+        size: pkgBuf.length,
+      },
+    ];
     const unpackedFiles = [];
     const outTree = await buildOutTree(BUILT_OUT_DIR, "out", diskEntries, unpackedFiles);
 
@@ -313,7 +360,17 @@ async function main() {
           throw new Error(`Integrity mismatch on ${check.rel}`);
         }
       }
-      if (!getNode(vh, "package.json")) throw new Error("Missing package.json in packed ASAR");
+      const pkgVerifyNode = getNode(vh, "package.json");
+      if (!pkgVerifyNode) throw new Error("Missing package.json in packed ASAR");
+      if (stampedVersion) {
+        const readPkg = Buffer.alloc(pkgVerifyNode.size);
+        fs.readSync(verifyFd, readPkg, 0, pkgVerifyNode.size, vhs + Number(pkgVerifyNode.offset));
+        const parsedPkg = JSON.parse(readPkg.toString("utf8"));
+        if (parsedPkg.version !== stampedVersion) {
+          throw new Error(`package.json version mismatch: expected ${stampedVersion}, got ${parsedPkg.version}`);
+        }
+        console.log(`Verified packed package.json version: ${parsedPkg.version}`);
+      }
       console.log("ASAR read-back SHA-256 verification: PASSED");
     } finally {
       fs.closeSync(verifyFd);

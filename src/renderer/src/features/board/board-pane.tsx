@@ -952,7 +952,7 @@ export function BoardContent({
           <div ref={floatScrollRef} className="kb-floating-scroll" onScroll={syncFloatScrollState}>
             <div ref={floatStackRef} className="kb-float-stack">
               {summary && <ProjectCard sessionId={sessionId} summary={summary} />}
-              <BoardQuotaCard />
+              <BoardQuotaCard sessionId={sessionId} />
               {!empty && (
                 <SortableList className="kb-float-sections" onMove={handleMove}>
                   {visibleSections.map((id, index) => renderSection(id, index))}
@@ -972,7 +972,7 @@ export function BoardContent({
         {summary && <ProjectCard sessionId={sessionId} summary={summary} />}
         <div className="kb-body">
           <div className="kb-scroll">
-            <BoardQuotaCard />
+            <BoardQuotaCard sessionId={sessionId} />
             {empty ? (
               <PaneEmpty
                 icon={<PaneIcon icon={DashboardSquare02Icon} size={20} />}
