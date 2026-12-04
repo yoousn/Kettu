@@ -6,20 +6,19 @@ type UserEntry = Extract<ThreadEntry, { kind: 'user' }>
 type Thread = Pick<ThreadState, 'order' | 'byId'>
 
 /**
- * A message the user sent as a turn of its own: not one steered into a running turn, nor one
- * another session's agent, Kettu or a card's answer wrote.
+ * A message the user sent themselves (including steered messages sent while a turn was running),
+ * excluding messages written by another session's agent, Kettu, or an approval card.
  */
 export function isOwnPrompt(entry: ThreadEntry | undefined): entry is UserEntry {
   return (
     entry?.kind === 'user' &&
-    !entry.steered &&
     entry.from === undefined &&
     entry.approval === undefined &&
     entry.kettu === undefined
   )
 }
 
-/** Where the latest agent switch is in the thread, -1 for none: an edit goes back no further. */
+/** Where the latest agent switch is in the thread, -1 for none. */
 export function lastSwitchAt(thread: Thread): number {
   for (let i = thread.order.length - 1; i >= 0; i--) {
     if (thread.byId[thread.order[i]!]?.kind === 'takeover') return i
@@ -27,19 +26,19 @@ export function lastSwitchAt(thread: Thread): number {
   return -1
 }
 
-/** Whether an edit can start from the entry at `at`, with the latest agent switch at `switchAt`. */
-export function canEditAt(thread: Thread, at: number, switchAt = lastSwitchAt(thread)): boolean {
-  return at > switchAt && isOwnPrompt(thread.byId[thread.order[at]!])
+/** Whether an edit can start from the entry at `at` anywhere in the session. */
+export function canEditAt(thread: Thread, at: number, _switchAt?: number): boolean {
+  return at >= 0 && at < thread.order.length && isOwnPrompt(thread.byId[thread.order[at]!])
 }
 
-/** The turns an edit from the entry at `at` takes away: every message from it on that opened one. */
+/** The turns an edit from the entry at `at` takes away: every user prompt from it on. */
 export function turnsFrom(thread: Thread, at: number): number {
   let turns = 0
   for (let i = Math.max(0, at); i < thread.order.length; i++) {
     const entry = thread.byId[thread.order[i]!]
-    if (entry?.kind === 'user' && !entry.steered) turns++
+    if (entry?.kind === 'user' && (!entry.steered || i === at)) turns++
   }
-  return turns
+  return Math.max(1, turns)
 }
 
 /** The first line of a message's text, which finds its prompt in an agent's history without an id. */

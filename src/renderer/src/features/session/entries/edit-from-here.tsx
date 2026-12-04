@@ -12,21 +12,21 @@ import { hostOfSession, sessionArchived, useSessionsStore } from '@renderer/stor
 import { useThreadsStore } from '@renderer/stores/threads'
 import { EditConfirm, type EditFacts, type RewindFilesChoice } from './edit-confirm'
 
-// Where each entry is and where the latest agent switch is, once per order of a thread.
-const places = new WeakMap<readonly string[], { at: Map<string, number>; switchAt: number }>()
+// Where each entry is in the thread, once per order of a thread.
+const places = new WeakMap<readonly string[], Map<string, number>>()
 
-function placeOf(state: ThreadState): { at: Map<string, number>; switchAt: number } {
-  let place = places.get(state.order)
-  if (!place) {
-    place = { at: new Map(state.order.map((id, i) => [id, i])), switchAt: lastSwitchAt(state) }
-    places.set(state.order, place)
+function placeOf(state: ThreadState): Map<string, number> {
+  let at = places.get(state.order)
+  if (!at) {
+    at = new Map(state.order.map((id, i) => [id, i]))
+    places.set(state.order, at)
   }
-  return place
+  return at
 }
 
 /**
- * Whether a sent message can be edited from: the user's own that started a turn after the latest
- * agent switch, of a session whose agent can cut its conversation there.
+ * Whether a sent message can be edited from: any message the user sent anywhere in the session,
+ * including across agent switches, steered messages, or legacy sessions (falling back to handover).
  */
 export function useEditable(sessionId: string, entryId: string): boolean {
   const view = useThreadsStore(
@@ -39,7 +39,6 @@ export function useEditable(sessionId: string, entryId: string): boolean {
             ok:
               session.origin !== 'subagent' &&
               session.origin !== 'bot_work' &&
-              !session.noRewind &&
               session.status !== 'starting',
           }
         : null
@@ -54,9 +53,8 @@ export function useEditable(sessionId: string, entryId: string): boolean {
   const editable = useThreadsStore((s) => {
     const state = s.replicas[sessionId]?.state
     if (!state) return false
-    const place = placeOf(state)
-    const at = place.at.get(entryId)
-    return at !== undefined && canEditAt(state, at, place.switchAt)
+    const at = placeOf(state).get(entryId)
+    return at !== undefined && canEditAt(state, at)
   })
   return !!view?.ok && capable && !archived && editable
 }
@@ -82,10 +80,16 @@ export function editFacts(state: ThreadState, entryId: string): EditFacts | null
     }
   }
   const { status, background } = session
+  const switchAt = lastSwitchAt(state)
   return {
     turns: turnsFrom(state, at),
     files: files.size,
-    filesBack: agent?.capabilities.rewindFiles === true,
+    filesBack:
+      agent?.capabilities.rewindFiles === true &&
+      !session.noRewind &&
+      (switchAt < 0 || at > switchAt) &&
+      state.byId[entryId]?.kind === 'user' &&
+      !state.byId[entryId].steered,
     commands,
     running: status === 'running' || status === 'awaiting_permission',
     tasks: background?.filter((task) => task.status === 'running').length ?? 0,

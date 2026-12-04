@@ -667,6 +667,10 @@ export interface RewoundRecord {
   fileMode?: 'keep' | 'revert'
   /** Snapshot of the workspace taken right before file revert, so Put back restores it. */
   fileBackup?: StoredTurnSnapshot
+  /** True when the rewind crosses a takeover, steered prompt, or legacy session and must start fresh + carry. */
+  forceFreshSession?: boolean
+  /** True when the driver's native stageRewind succeeded and should be unstaged on Put back. */
+  nativeStaged?: boolean
 }
 
 export const PROMPT_PREFIX_HASH_RE = /^[0-9a-f]{64}$/
@@ -1585,6 +1589,8 @@ function rewoundOf(value: unknown): { rewound?: RewoundRecord } {
   const { carry } = carryOf(value.carry)
   const fileMode = value.fileMode === 'keep' || value.fileMode === 'revert' ? value.fileMode : undefined
   const fileBackup = snapshotOf(value.fileBackup)
+  const forceFreshSession = value.forceFreshSession === true
+  const nativeStaged = value.nativeStaged === true
   return {
     rewound: {
       entryId: value.entryId,
@@ -1602,6 +1608,8 @@ function rewoundOf(value: unknown): { rewound?: RewoundRecord } {
       ...lastTurnOf(value.lastTurn),
       ...(fileMode ? { fileMode } : {}),
       ...(fileBackup ? { fileBackup } : {}),
+      ...(forceFreshSession ? { forceFreshSession: true } : {}),
+      ...(nativeStaged ? { nativeStaged: true } : {}),
     },
   }
 }
