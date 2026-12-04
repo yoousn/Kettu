@@ -2725,11 +2725,19 @@ export interface HostContract {
   // are set aside until the next send, and its content comes back for the composer. `draft` is
   // what the composer held, which Put back gives back.
   'sessions.rewind': {
-    params: { sessionId: string; entryId: string; draft: UserContent[] }
-    result: { content: UserContent[] }
+    params: {
+      sessionId: string
+      entryId: string
+      draft: UserContent[]
+      files?: 'keep' | 'revert'
+    }
+    result: { content: UserContent[]; filesReverted?: boolean; filesWarning?: string }
   }
   // Brings back the turns an edit set aside, with the draft the composer held before it.
-  'sessions.putBack': { params: { sessionId: string }; result: { draft: UserContent[] } }
+  'sessions.putBack': {
+    params: { sessionId: string }
+    result: { draft: UserContent[]; filesRestored?: boolean }
+  }
   // Previews undoing the file changes of one turn without writing to disk.
   'sessions.previewUndoTurn': {
     params: { sessionId: string; toolIds: string[] }

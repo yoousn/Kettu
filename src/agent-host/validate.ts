@@ -3643,7 +3643,19 @@ export function createValidators(platform: Platform): Validators {
       const o = fields(params)
       // An empty composer keeps nothing for Put back.
       const draft = Array.isArray(o.draft) && o.draft.length === 0 ? [] : promptContent(o.draft)
-      return { sessionId: sessionId(o), entryId: string(o, 'entryId', ACP_ID_CHARS), draft }
+      let files: 'keep' | 'revert' | undefined
+      if (o.files !== undefined) {
+        if (o.files !== 'keep' && o.files !== 'revert') {
+          throw invalidParams('files must be "keep" or "revert"')
+        }
+        files = o.files
+      }
+      return {
+        sessionId: sessionId(o),
+        entryId: string(o, 'entryId', ACP_ID_CHARS),
+        draft,
+        ...(files ? { files } : {}),
+      }
     },
     'sessions.putBack': session,
     'sessions.previewUndoTurn': (params) => {

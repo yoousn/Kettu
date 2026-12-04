@@ -483,7 +483,11 @@ export async function createSession(
  * into the composer above what it held, after a blank line, with the caret at the end. What it
  * held is kept with the edit for Put back.
  */
-export async function editFromMessage(sessionId: string, entryId: string): Promise<void> {
+export async function editFromMessage(
+  sessionId: string,
+  entryId: string,
+  files?: 'keep' | 'revert',
+): Promise<{ filesReverted?: boolean; filesWarning?: string }> {
   const held = draftAttachments(sessionId).filter((item) => item.status === 'ready')
   const withBrowser = formatBrowserAnnotationsPrompt(
     readDraft(sessionId),
@@ -494,7 +498,12 @@ export async function editFromMessage(sessionId: string, entryId: string): Promi
     ...(text.trim() ? [{ type: 'text' as const, text }] : []),
     ...attachmentContent(held),
   ]
-  const { content } = await host('sessions.rewind', { sessionId, entryId, draft })
+  const { content, filesReverted, filesWarning } = await host('sessions.rewind', {
+    sessionId,
+    entryId,
+    draft,
+    ...(files ? { files } : {}),
+  })
   const rawMessage = stripLegacyBotContext(promptText(content))
   const parsedArtifacts = splitAttachedArtifactsPrompt(rawMessage)
   const afterArtifacts = parsedArtifacts ? parsedArtifacts.text : rawMessage
@@ -515,6 +524,10 @@ export async function editFromMessage(sessionId: string, entryId: string): Promi
   setDraftAttachments(sessionId, [...added, ...items])
   flushDraft(sessionId)
   emitAppEvent({ kind: 'draft-written', draft: sessionId, focus: true })
+  return {
+    ...(filesReverted ? { filesReverted: true } : {}),
+    ...(filesWarning ? { filesWarning } : {}),
+  }
 }
 
 /** Put back: the turns an edit set aside return, and the composer holds what it did before it. */

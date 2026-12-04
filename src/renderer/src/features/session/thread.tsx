@@ -10,6 +10,7 @@ import {
   useState,
   type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
   type RefObject,
 } from 'react'
@@ -254,6 +255,9 @@ const ThreadItem = memo(function ThreadItem({
         // An open Popover marks its enclosing item with `data-popover-open` so menus escape
         // paint containment without per-item `:has(.ui-as-popover)` subtree invalidation.
         'data-[popover-open]:[content-visibility:visible]',
+        // An expanded step group marks its enclosing item with `data-group-open` so its sticky
+        // collapse header can pin against the scroll viewport.
+        'data-[group-open]:[content-visibility:visible]',
         spacingClass,
         // A reply's action tooltips float outside its row, which paint containment
         // would clip; they show only while it is pointed at or focused.
@@ -818,6 +822,7 @@ export const Thread = memo(function Thread({
   const windowFrame = useRef(0)
   const idleTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const idleHandle = useRef<number | null>(null)
+  const expandAnchorRef = useRef<{ cancel: () => void } | null>(null)
 
   const measureBeforeEvict = useCallback(
     (
@@ -1109,6 +1114,8 @@ export const Thread = memo(function Thread({
         cancelIdleCallback(idleHandle.current)
         idleHandle.current = null
       }
+      expandAnchorRef.current?.cancel()
+      expandAnchorRef.current = null
     },
     [],
   )
@@ -1160,6 +1167,96 @@ export const Thread = memo(function Thread({
 
   const onContentPointerLeave = useCallback(() => hoverReply(null), [])
 
+  /**
+   * Clicking to expand a collapsed step group (`RunGroup`, `TurnStepsGroup`, `ToolGroup`) or card
+   * immediately disengages bottom-following and anchors the clicked header in view so dozens or
+   * hundreds of newly revealed steps expand downward instead of yanking the viewport to the bottom.
+   */
+  const onContentClickCapture = useCallback((event: ReactMouseEvent<HTMLDivElement>) => {
+    const target = event.target
+    if (!(target instanceof Element)) return
+    const button = target.closest<HTMLButtonElement>(
+      'button.ks-turn-collapse, button.ui-tcc-group__head, button.ui-tcc__head',
+    )
+    if (!button) return
+    const view = viewport.current
+    if (!view) return
+
+    const wasExpanded = button.getAttribute('aria-expanded') === 'true'
+    const isGroupHeader = !button.classList.contains('ui-tcc__head')
+    const itemEl = button.closest<HTMLElement>('[data-slot="message-scroller-item"]')
+
+    expandAnchorRef.current?.cancel()
+    expandAnchorRef.current = null
+
+    if (!wasExpanded) {
+      detachedRef.current = true
+      userScrolledRef.current = true
+      followBottomRef.current = false
+      setFollowBottom(false)
+      view.dispatchEvent(new WheelEvent('wheel', { bubbles: true }))
+      if (itemEl && isGroupHeader) itemEl.setAttribute('data-group-open', '')
+
+      const beforeTop = button.getBoundingClientRect().top - view.getBoundingClientRect().top
+      const desiredTop =
+        beforeTop > view.clientHeight * 0.68
+          ? Math.round(view.clientHeight * 0.32)
+          : beforeTop
+      const startedAt = performance.now()
+      let rafId = 0
+      let cancelled = false
+
+      const cancel = (): void => {
+        if (cancelled) return
+        cancelled = true
+        if (rafId !== 0) cancelAnimationFrame(rafId)
+        view.removeEventListener('wheel', cancel)
+        view.removeEventListener('touchstart', cancel)
+        view.removeEventListener('pointerdown', cancel)
+        if (expandAnchorRef.current?.cancel === cancel) expandAnchorRef.current = null
+      }
+      view.addEventListener('wheel', cancel, { passive: true })
+      view.addEventListener('touchstart', cancel, { passive: true })
+      view.addEventListener('pointerdown', cancel, { passive: true })
+
+      const tick = (): void => {
+        if (cancelled || !button.isConnected) {
+          cancel()
+          return
+        }
+        const curTop = button.getBoundingClientRect().top - view.getBoundingClientRect().top
+        const delta = curTop - desiredTop
+        if (Math.abs(delta) > 0.5) {
+          view.scrollTop += delta
+        }
+        if (performance.now() - startedAt < 500) {
+          rafId = requestAnimationFrame(tick)
+        } else {
+          cancel()
+        }
+      }
+      expandAnchorRef.current = { cancel }
+      rafId = requestAnimationFrame(tick)
+    } else if (itemEl && isGroupHeader) {
+      const itemTop = itemEl.getBoundingClientRect().top - view.getBoundingClientRect().top
+      const stickyScrolled = itemTop < 0
+      const raf = requestAnimationFrame(() => {
+        if (
+          !itemEl.querySelector('.ks-turn-collapse-wrap[data-open], .ui-tcc-group[data-open]')
+        ) {
+          itemEl.removeAttribute('data-group-open')
+        }
+        if (stickyScrolled && button.isConnected) {
+          const afterTop = button.getBoundingClientRect().top - view.getBoundingClientRect().top
+          if (afterTop < 8 || afterTop > view.clientHeight - 48) {
+            view.scrollTop += afterTop - 24
+          }
+        }
+      })
+      expandAnchorRef.current = { cancel: () => cancelAnimationFrame(raf) }
+    }
+  }, [])
+
   // Read, not watched: an estimate matters only until its item first lays out.
   const byId = useThreadsStore.getState().replicas[sessionId]?.state?.byId
   const swarmSnapshot = useThreadsStore((s) => s.replicas[sessionId]?.state?.session.swarm ?? null)
@@ -1203,6 +1300,7 @@ export const Thread = memo(function Thread({
             <MessageScrollerContent
               ref={content}
               className="ks-thread__column relative mx-auto w-full gap-0 px-8 pt-8 pb-14"
+              onClickCapture={onContentClickCapture}
               onPointerOver={onContentPointerOver}
               onPointerLeave={onContentPointerLeave}
             >

@@ -2149,6 +2149,7 @@ export class AcpConnection implements AgentConnection {
         forkAtMessage:
           session.fork != null &&
           (forksAtMessage(init.agentInfo) || acpDeclaresForkAtMessage(session.fork, caps._meta)),
+        rewind: true,
         ownTitles: ownTitles(init.agentInfo),
         logout: caps.auth?.logout != null,
         authStatus: caps.auth?.status != null,

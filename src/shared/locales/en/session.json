@@ -846,7 +846,14 @@
     "cacheExpired": "Prompt cache expired · {{tokens}} tokens sent again",
     "cacheExpiredOnly": "Prompt cache expired",
     "confirm": "Edit",
-    "failed": "Could not edit from here: {{error}}"
+    "failed": "Could not edit from here: {{error}}",
+    "filesChoiceLabel": "File changes",
+    "keepFiles": "Keep file changes",
+    "keepFilesHint": "Rewind conversation only, leave files as they are",
+    "revertFiles": "Revert modified files",
+    "revertFilesHint": "Restore files to before this message; Put back restores them",
+    "filesReverted": "Files reverted to before this message",
+    "filesWarning": "Rewound conversation, but files could not be fully reverted: {{warning}}"
   },
   "replyFooter": {
     "copyReply": "Copy reply",

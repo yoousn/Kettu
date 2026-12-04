@@ -811,7 +811,14 @@
     "cacheExpired": "提示词缓存已过期 · 会重新发送 {{tokens}} 个 token",
     "cacheExpiredOnly": "提示词缓存已过期",
     "confirm": "重新编辑",
-    "failed": "没能从这里重新编辑：{{error}}"
+    "failed": "没能从这里重新编辑：{{error}}",
+    "filesChoiceLabel": "文件处理方式",
+    "keepFiles": "保留当前文件修改",
+    "keepFilesHint": "仅回退对话，不改动磁盘文件",
+    "revertFiles": "还原修改过的文件",
+    "revertFilesHint": "将文件恢复到此消息发送前，点「放回原处」可撤回",
+    "filesReverted": "已将文件还原到该消息发送前",
+    "filesWarning": "对话已回退，但部分文件未能还原：{{warning}}"
   },
   "replyFooter": {
     "copyReply": "复制回复",

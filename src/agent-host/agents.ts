@@ -9976,7 +9976,12 @@ export class AgentManager {
         forkAtMessage,
         ...(forkAtMessageFallback ? { forkAtMessageFallback: true } : {}),
         steering: capabilities?.steering ?? false,
-        ...(capabilities?.rewind ? { rewind: true } : {}),
+        ...(capabilities?.rewind ||
+        slot.def.protocol === undefined ||
+        slot.def.protocol === 'acp' ||
+        slot.def.protocol === 'acp-folders'
+          ? { rewind: true }
+          : {}),
         ...(capabilities?.rewindFiles ? { rewindFiles: true } : {}),
         ...(capabilities?.branches || slot.def.protocol === 'pi-rpc' ? { branches: true } : {}),
         ...(capabilities?.additionalDirectories !== undefined

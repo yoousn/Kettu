@@ -8202,13 +8202,37 @@ export class AgentHost {
         sessions.assertUserWritable(sessionId)
         return sessions.dismissInterrupted(sessionId)
       },
-      'sessions.rewind': ({ sessionId, entryId, draft }) => {
+      'sessions.rewind': async ({ sessionId, entryId, draft, files }) => {
         sessions.assertUserWritable(sessionId)
-        return sessions.rewind(sessionId, entryId, draft)
+        const result = await sessions.rewind(sessionId, entryId, draft, files)
+        if (result.filesReverted) {
+          const workDir = sessions.workFolder(sessionId)
+          if (workDir) {
+            this.fileWatches.notify(workDir)
+            const canonical = await realpath(workDir).catch(() => null)
+            if (canonical && canonical !== workDir) this.fileWatches.notify(canonical)
+            if (this.git) {
+              void this.git.status(canonical ?? workDir).catch(() => {})
+            }
+          }
+        }
+        return result
       },
-      'sessions.putBack': ({ sessionId }) => {
+      'sessions.putBack': async ({ sessionId }) => {
         sessions.assertUserWritable(sessionId)
-        return sessions.putBack(sessionId)
+        const result = await sessions.putBack(sessionId)
+        if (result.filesRestored) {
+          const workDir = sessions.workFolder(sessionId)
+          if (workDir) {
+            this.fileWatches.notify(workDir)
+            const canonical = await realpath(workDir).catch(() => null)
+            if (canonical && canonical !== workDir) this.fileWatches.notify(canonical)
+            if (this.git) {
+              void this.git.status(canonical ?? workDir).catch(() => {})
+            }
+          }
+        }
+        return result
       },
       'sessions.previewUndoTurn': ({ sessionId, toolIds }) => {
         sessions.assertUserWritable(sessionId)

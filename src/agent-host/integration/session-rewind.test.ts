@@ -809,7 +809,7 @@ it('rewinds a Cline SDK session into a trimmed fork without reverting files', as
   expect(said(window.entries(id))).toEqual(['first', 'second revised'])
 })
 
-it('keeps rewind hidden and restricted for drivers without native rewind support', async () => {
+it('rewinds an ACP agent by replacing its session and carrying prior turns on next send', async () => {
   const host = await startTestHost({ sessionTimings: { checkpointMs: 10 } })
   hosts.push(host)
   const window = host.connect()
@@ -823,19 +823,40 @@ it('keeps rewind hidden and restricted for drivers without native rewind support
   const [status] = (await window.request('agents.list', undefined)).filter(
     (agent) => agent.id === 'fake-agent',
   )
-  expect(status?.capabilities.rewind).toBeUndefined()
+  expect(status?.capabilities.rewind).toBe(true)
 
-  await window.request('sessions.queue', {
+  const send = async (text: string) => {
+    await window.request('sessions.queue', { sessionId: id, content: [{ type: 'text', text }] })
+    await window.until(
+      () => said(window.entries(id)).includes(text) && window.summary(id)?.status === 'ready',
+    )
+  }
+
+  await send('first')
+  await send('second')
+  const second = entryOf(window, id, 'second')
+
+  // Rewind sets aside 'second' and Put back brings it back cleanly without cutting the session.
+  const rewound = await window.request('sessions.rewind', {
     sessionId: id,
-    content: [{ type: 'text', text: 'hello' }],
+    entryId: second.id,
+    draft: [{ type: 'text', text: 'wip' }],
   })
-  await window.until(
-    () => said(window.entries(id)).includes('hello') && window.summary(id)?.status === 'ready',
-  )
-  const hello = entryOf(window, id, 'hello')
-  await expect(
-    window.request('sessions.rewind', { sessionId: id, entryId: hello.id, draft: [] }),
-  ).rejects.toMatchObject({ code: 'restricted' })
+  expect(rewound.content).toEqual([{ type: 'text', text: 'second' }])
+  expect(said(window.entries(id))).toEqual(['first'])
+
+  const back = await window.request('sessions.putBack', { sessionId: id })
+  expect(back.draft).toEqual([{ type: 'text', text: 'wip' }])
+  expect(said(window.entries(id))).toEqual(['first', 'second'])
+
+  // Rewind again and send a revised prompt: replaces ACP backing session and carries turn 1.
+  await window.request('sessions.rewind', {
+    sessionId: id,
+    entryId: entryOf(window, id, 'second').id,
+    draft: [],
+  })
+  await send('second revised')
+  expect(said(window.entries(id))).toEqual(['first', 'second revised'])
 })
 
 /** A Codex session helper whose completed turns also emit an agent message with a forkable id. */

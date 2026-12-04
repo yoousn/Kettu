@@ -989,6 +989,7 @@ export class AcpV2Connection implements AgentConnection {
               session.fork,
               (caps as { _meta?: unknown })._meta ?? init._meta,
             )),
+        rewind: true,
         ownTitles: ownTitles(init.info),
         logout: this.hasAuthMethods,
         authStatus: caps.auth?.status != null,
