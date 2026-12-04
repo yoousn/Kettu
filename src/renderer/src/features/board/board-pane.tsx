@@ -86,6 +86,7 @@ import { computeOverlaySectionMaxHeights } from './floating-board-glide'
 import { BoardGitAllCleanRow, BoardGitMultiRepoList, BoardGitSectionContent } from './git-section'
 import { AgentLive, TaskLive } from './live-rows'
 import { ProjectCard } from './project-card'
+import { BoardQuotaCard } from './quota-card'
 import { BoardSection } from './section-shell'
 import { collectBoardStatus } from './status-model'
 import { BoardStatusRow } from './status-section'
@@ -1169,6 +1170,7 @@ export function BoardContent({
           <div ref={floatScrollRef} className="kb-floating-scroll" onScroll={syncFloatScrollState}>
             <div ref={floatStackRef} className="kb-float-stack">
               {summary && <ProjectCard sessionId={sessionId} summary={summary} />}
+              <BoardQuotaCard />
               {!empty && (
                 <SortableList className="kb-float-sections" onMove={handleMove}>
                   {visibleSections.map((id, index) => renderSection(id, index))}
@@ -1189,19 +1191,20 @@ export function BoardContent({
           <ProjectCard sessionId={sessionId} summary={summary} projectPath={workFolder} />
         )}
         <div className="kb-body">
-          {empty ? (
-            <PaneEmpty
-              icon={<PaneIcon icon={DashboardSquare02Icon} size={20} />}
-              title={t('empty.title')}
-              text={t('empty.text')}
-            />
-          ) : (
-            <div className="kb-scroll">
+          <div className="kb-scroll">
+            <BoardQuotaCard />
+            {empty ? (
+              <PaneEmpty
+                icon={<PaneIcon icon={DashboardSquare02Icon} size={20} />}
+                title={t('empty.title')}
+                text={t('empty.text')}
+              />
+            ) : (
               <SortableList onMove={handleMove}>
                 {visibleSections.map((id, index) => renderSection(id, index))}
               </SortableList>
-            </div>
-          )}
+            )}
+          </div>
         </div>
       </PaneBody>
       {logsDialog}

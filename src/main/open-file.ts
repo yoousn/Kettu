@@ -217,3 +217,68 @@ export async function openLocalFile(
     throw new Error(t('shell.openFailed', { name, reason: failure }))
   }
 }
+
+/**
+ * Opens an existing local directory directly in the OS file manager (Windows File Explorer,
+ * macOS Finder, Linux file manager). Rejects missing paths, non-directories, UNC/remote paths,
+ * and executable bundle directories (e.g. macOS `.app` bundles).
+ */
+export async function openLocalFolder(
+  target: unknown,
+  options: OpenLocalFileOptions = {},
+): Promise<void> {
+  const platform = options.platform ?? process.platform
+  const env = options.env ?? process.env
+  const statFn = options.stat ?? stat
+  const realpathFn = options.realpath ?? realpath
+  const openPathFn = options.openPath ?? ((dir: string) => shell.openPath(dir))
+
+  const checked = validateLocalPath(target, platform)
+  const pathApi = pathApiFor(platform)
+  const name = pathApi.basename(checked) || checked
+
+  let resolved: string
+  try {
+    resolved = await realpathFn(checked)
+  } catch (error) {
+    if (isMissingError(error)) {
+      throw new Error(t('shell.notFound', { name }), { cause: error })
+    }
+    throw new Error(t('shell.openFailed', { name, reason: messageOf(error) }), { cause: error })
+  }
+
+  if (!isLocalAbsolutePath(resolved, platform)) {
+    throw new Error(t('shell.notFolder', { name }))
+  }
+
+  let info: Pick<Stats, 'isFile' | 'isDirectory' | 'mode'>
+  try {
+    info = await statFn(resolved)
+  } catch (error) {
+    if (isMissingError(error)) {
+      throw new Error(t('shell.notFound', { name }), { cause: error })
+    }
+    throw new Error(t('shell.openFailed', { name, reason: messageOf(error) }), { cause: error })
+  }
+
+  if (!info.isDirectory()) {
+    throw new Error(t('shell.notFolder', { name }))
+  }
+
+  if (
+    isBlockedExecutablePath(checked, platform, env) ||
+    isBlockedExecutablePath(resolved, platform, env)
+  ) {
+    throw new Error(t('shell.executable', { name }))
+  }
+
+  let failure: string
+  try {
+    failure = await openPathFn(resolved)
+  } catch (error) {
+    throw new Error(t('shell.openFailed', { name, reason: messageOf(error) }), { cause: error })
+  }
+  if (failure) {
+    throw new Error(t('shell.openFailed', { name, reason: failure }))
+  }
+}
