@@ -471,7 +471,7 @@ function PlanPopover({ currentKey, close }: { currentKey: string | null; close: 
           onDragStart={() => setDraggedCards(shown)}
           onDragEnd={finishDrag}
         >
-          <div className="grid grid-cols-2 gap-1">
+          <div className="flex flex-col gap-1.5">
             {shown.map((card, index) => (
               <PlanLimitCard
                 key={card.key}

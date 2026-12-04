@@ -56,6 +56,8 @@ export interface OpenCodeClientOptions {
   now?(): number
   /** Where the CLI runs; the user's home directory by default. */
   cwd?: string
+  /** Delay before retrying `/api/integration` after an idle cold-boot returns empty connections. */
+  retryDelayMs?: number
 }
 
 function record(value: unknown): Record<string, unknown> | null {
@@ -185,12 +187,14 @@ export class OpenCodeClient {
   private readonly fetchImpl: typeof globalThis.fetch
   private readonly now: () => number
   private readonly cwd: string
+  private readonly retryDelayMs: number
 
   constructor(private readonly options: OpenCodeClientOptions) {
     this.run = options.runProgram ?? runProgram
     this.fetchImpl = options.fetch ?? proxyFetch(() => options.env, options.platform)
     this.now = options.now ?? Date.now
     this.cwd = options.cwd ?? os.homedir()
+    this.retryDelayMs = options.retryDelayMs ?? 900
   }
 
   /**
@@ -225,9 +229,46 @@ export class OpenCodeClient {
   }
 
   async providers(): Promise<AgentProvider[]> {
-    const integrations = await this.listIntegrations()
+    let integrations = await this.listIntegrations()
+    let preloadedCredentials: Map<string, StoredCredential> | null = null
+    // OpenCode v2.4+ cold-boots an idle directory's location services lazily: the very first
+    // `/api/integration` call after idle can return before `provider.updated` hydrates connections
+    // (~800ms). When zero connections come back, check `/api/credential`; if credentials exist,
+    // wait briefly and re-read integrations instead of reporting everything disconnected.
+    if (integrations.every((integration) => integration.connections.length === 0)) {
+      preloadedCredentials = await this.listCredentials().catch(() => null)
+      if (preloadedCredentials && preloadedCredentials.size > 0) {
+        for (const delay of [this.retryDelayMs, Math.round(this.retryDelayMs * 1.3)]) {
+          if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay))
+          const retried = await this.listIntegrations()
+          if (retried.some((integration) => integration.connections.length > 0)) {
+            integrations = retried
+            break
+          }
+        }
+        // If `/api/integration` still lags behind stored credentials, synthesize OpenCode's
+        // connection entries so Go usage limits and account state are still reported.
+        if (integrations.every((integration) => integration.connections.length === 0)) {
+          integrations = integrations.map((integration) => {
+            const matching = [...preloadedCredentials!.entries()].filter(
+              ([, cred]) => cred.integrationID === integration.id,
+            )
+            if (matching.length === 0) return integration
+            return {
+              ...integration,
+              connections: matching.map(([id, cred]) => ({
+                type: 'credential',
+                id,
+                label: cred.active ? 'Default' : integration.name,
+                method: cred.type,
+              })),
+            }
+          })
+        }
+      }
+    }
     const now = this.now()
-    const { usage, credentials } = await this.readUsage(integrations, now)
+    const { usage, credentials } = await this.readUsage(integrations, now, preloadedCredentials)
     return integrations.map((integration) =>
       providerOf(integration, usage.get(integration.id) ?? null, credentials),
     )
@@ -314,12 +355,13 @@ export class OpenCodeClient {
   private async readUsage(
     integrations: Integration[],
     now: number,
+    initialCredentials: Map<string, StoredCredential> | null = null,
   ): Promise<{
     usage: Map<string, ProviderUsage>
     credentials: Map<string, StoredCredential> | null
   }> {
     const usage = new Map<string, ProviderUsage>()
-    let credentials: Map<string, StoredCredential> | null = null
+    let credentials: Map<string, StoredCredential> | null = initialCredentials
     let unavailable = false
     let loading: Promise<void> | null = null
     const load = async (): Promise<boolean> => {

@@ -447,3 +447,76 @@ describe('OpenCodeClient.message', () => {
     expect(paths).toEqual(['/api/session/ses_a/message/msg_1f4cca296002HjLI6zKqIJOfL8_4'])
   })
 })
+
+describe('OpenCodeClient.providers cold-boot retry', () => {
+  it('retries /api/integration when cold-boot returns empty connections despite stored credentials', async () => {
+    let integrationCalls = 0
+    const client = new OpenCodeClient({
+      program: '/bin/opencode',
+      env: {},
+      platform: 'win32',
+      retryDelayMs: 0,
+      now: () => 500,
+      runProgram: async (options) => {
+        const route = options.args[2]
+        if (route === '/api/integration') {
+          integrationCalls++
+          return run(
+            JSON.stringify({
+              data: [
+                {
+                  id: 'opencode',
+                  name: 'OpenCode',
+                  methods: [{ type: 'oauth', label: 'Sign in' }],
+                  connections:
+                    integrationCalls >= 2
+                      ? [{ type: 'credential', id: 'cred_oc', label: 'Default', method: 'oauth' }]
+                      : [],
+                },
+              ],
+            }),
+          )
+        }
+        if (route === '/api/credential') {
+          return run(
+            JSON.stringify({
+              data: [
+                {
+                  id: 'cred_oc',
+                  integrationID: 'opencode',
+                  label: 'Default',
+                  active: true,
+                  value: { type: 'oauth', access: 'tok', metadata: { orgID: 'org_1' } },
+                },
+              ],
+            }),
+          )
+        }
+        if (route === '/api/experimental/usage/limits') {
+          return run(
+            JSON.stringify({
+              data: {
+                workspace: { id: 'wrk_1' },
+                go: {
+                  rolling: { percent: 12, resetsAt: 2000 },
+                  weekly: { percent: 55, resetsAt: 3000 },
+                  monthly: { percent: 30, resetsAt: 4000 },
+                },
+                budgets: [],
+              },
+            }),
+          )
+        }
+        return run('', 1, 'HTTP 404')
+      },
+    })
+    const providers = await client.providers()
+    expect(integrationCalls).toBe(2)
+    expect(providers[0]?.accounts).toHaveLength(1)
+    expect(providers[0]?.usage?.limits.map((l) => [l.window, l.usedPercent])).toEqual([
+      ['rolling', 12],
+      ['weekly', 55],
+      ['monthly', 30],
+    ])
+  })
+})

@@ -1865,9 +1865,11 @@ li[data-row-exit='dust'] > * {
   width: auto;
   padding: 0 6px;
 }
-/* Wider than the sidebar's 260 px menu, so each card fits a window's name beside "100%". */
+/* Sized to display the inline wave-fill limit cards comfortably without a secondary hover flyout. */
 .ui-as-user-menu .ui-as-user-pop.kettu-plan-ring__pop {
-  min-width: 280px;
+  width: 332px;
+  min-width: 312px;
+  max-width: min(352px, calc(100vw - 24px));
 }
 .kettu-plan-pop {
   padding: 4px;
@@ -1901,8 +1903,8 @@ li[data-row-exit='dust'] > * {
 /* The cards lie on an inset panel, darker than the card in both modes; with many accounts it
    scrolls inside the window, Open Usage staying in reach under it. */
 .kettu-plan-pop__well {
-  max-height: min(480px, calc(100vh - 200px));
-  padding: 4px;
+  max-height: min(560px, calc(100vh - 160px));
+  padding: 5px;
   overflow-y: auto;
   overscroll-behavior: contain;
   border-radius: 10px;
@@ -1911,7 +1913,7 @@ li[data-row-exit='dust'] > * {
 .kettu-plan-pop .kettu-plan-card {
   display: flex;
   flex-direction: column;
-  padding: 8px 8px 9px;
+  padding: 10px 11px 11px;
   background: var(--bg-surface);
   box-shadow:
     0 0 0 0.5px var(--border-subtle),

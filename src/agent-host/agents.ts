@@ -8444,7 +8444,11 @@ export class AgentManager {
     await this.detectAll()
     if (slot.h.detection?.state !== 'available' || !slot.h.detection.spec) return
     if (slot.providersRun) return slot.providersRun
-    if (!force && Date.now() - slot.providersReadAt < this.timings.limitsMs) {
+    const ttl =
+      slot.limits.size > 0 || slot.account !== null
+        ? this.timings.limitsMs
+        : Math.min(this.timings.limitsMs, 5_000)
+    if (!force && Date.now() - slot.providersReadAt < ttl) {
       if (await this.hasStaleConfigOptions(slot.id)) await this.readOptions(slot.id)
       return
     }
