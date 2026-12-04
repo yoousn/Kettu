@@ -12,7 +12,7 @@ export const FLOATING_CARD_STAGGER_MS = 35
 
 /** 按自上而下视觉顺序匹配每张悬浮看板卡片的选择器。 */
 export const FLOATING_CARD_SELECTOR =
-  '.kb-floating-rail .kb-project-card, .kb-floating-rail .kb-float-sections > .kb-rail-slot'
+  '.kb-floating-rail .kb-project-card, .kb-floating-rail .kb-quota-card, .kb-floating-rail .kb-float-sections > .kb-rail-slot'
 
 /** 打开时的缓动曲线，与 `globals.css` 中的 `--ease`（`--ease-out-quint`）保持一致。 */
 export const FLOATING_BOARD_EASING = 'cubic-bezier(0.22, 1, 0.36, 1)'

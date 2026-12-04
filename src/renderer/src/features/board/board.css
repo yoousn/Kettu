@@ -296,6 +296,55 @@
   color: var(--attention);
 }
 
+.kb-proj-quick {
+  border-top: var(--hairline) solid var(--border-subtle);
+}
+
+.kb-proj-explorer {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  min-width: 0;
+  padding: 7px 14px;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
+  color: var(--text-secondary);
+  text-align: left;
+  outline: none;
+  transition:
+    background-color var(--duration-fast) ease,
+    color var(--duration-fast) ease;
+}
+
+.kb-proj-explorer:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.kb-proj-explorer:focus-visible {
+  outline: 1.5px solid var(--focus-ring-color);
+  outline-offset: -1.5px;
+}
+
+.kb-proj-explorer__icon {
+  flex: none;
+  color: var(--text-tertiary);
+  transition: color var(--duration-fast) ease;
+}
+
+.kb-proj-explorer:hover .kb-proj-explorer__icon {
+  color: var(--text-primary);
+}
+
+.kb-proj-explorer__label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .kb-project-detail {
   padding: 8px 14px 11px;
   border-top: var(--hairline) solid var(--border-subtle);
@@ -1798,6 +1847,7 @@
   .ks-session-stage[data-board-glide]
     :is(
       .kb-floating-rail .kb-project-card,
+      .kb-floating-rail .kb-quota-card,
       .kb-floating-rail .kb-float-sections > .kb-rail-slot,
       .ks-thread__slot,
       .ks-column-scroller,
@@ -1845,6 +1895,7 @@
     .ks-session-stage[data-board-glide]
     :is(
       .kb-floating-rail .kb-project-card,
+      .kb-floating-rail .kb-quota-card,
       .kb-floating-rail .kb-float-sections > .kb-rail-slot,
       .ks-thread__slot,
       .ks-column-scroller,
@@ -1884,6 +1935,34 @@
     var(--kb-rail-width-set, clamp(296px, 30cqi, 352px)),
     min(560px, max(260px, calc(100cqi - var(--kb-scrollbar-gutter, 0px) - 320px)))
   );
+  /* Match `.kb-float-stack`'s left padding (14px) so the reserved slot ends flush with the
+     visible board card border, making left and right conversation margins strictly symmetrical. */
+  --kb-rail-lead: 14px;
+  --kb-rail-reserve: calc(var(--kb-rail-width, 0px) - var(--kb-rail-lead, 14px));
+}
+
+.ks-session-stage[data-floating-board='true']:not([data-board-overlay='true']) {
+  /* Let the thread & composer expand cleanly into the space between sidebar and board (~42px
+     balanced margins on both sides) while still honoring manual drag (`--thread-column-set`). */
+  --thread-column-preset: max(
+    calc(48 * var(--prose-size) + 8px),
+    min(
+      calc(68 * var(--prose-size) + 8px),
+      calc(100cqi - var(--kb-rail-reserve, 0px) - var(--kb-scrollbar-gutter, 0px) - 84px)
+    )
+  );
+  --thread-column: var(--thread-column-set, var(--thread-column-preset));
+}
+
+:root[data-conversation-width='wide']
+  .ks-session-stage[data-floating-board='true']:not([data-board-overlay='true']) {
+  --thread-column-preset: max(
+    calc(48 * var(--prose-size) + 8px),
+    min(
+      calc(72 * var(--prose-size) + 8px),
+      calc(100cqi - var(--kb-rail-reserve, 0px) - var(--kb-scrollbar-gutter, 0px) - 84px)
+    )
+  );
 }
 
 .ks-session-stage:is(
@@ -1917,32 +1996,32 @@
 .ks-session-stage[data-floating-board='true'] .ks-thread__slot,
 .ks-session-stage[data-floating-board='true'] .ks-column-scroller,
 .ks-session-stage[data-floating-board='true'] .ks-older-loading {
-  padding-right: var(--kb-rail-width, 0px);
+  padding-right: var(--kb-rail-reserve, 0px);
 }
 
 .ks-session-stage[data-floating-board='true'] .ks-sent-back {
-  padding-right: calc(2rem + var(--kb-rail-width, 0px));
+  padding-right: calc(2rem + var(--kb-rail-reserve, 0px));
 }
 
 .ks-session-stage[data-floating-board='true'] .ks-drop-overlay {
-  right: var(--kb-rail-width, 0px);
+  right: var(--kb-rail-reserve, 0px);
 }
 
 .ks-session-stage[data-floating-board='true'] .ks-composer-gutter {
-  padding-right: calc(var(--kb-gutter, 0px) + var(--kb-rail-width, 0px));
+  padding-right: calc(var(--kb-gutter, 0px) + var(--kb-rail-reserve, 0px));
 }
 
 .ks-session-stage[data-floating-board='true'] .ks-width-grips {
-  right: calc(var(--kb-gutter, 0px) + var(--kb-rail-width, 0px));
+  right: calc(var(--kb-gutter, 0px) + var(--kb-rail-reserve, 0px));
 }
 
 .ks-session-stage[data-floating-board='true'] .ks-find {
-  right: calc(24px + var(--kb-rail-width, 0px));
+  right: calc(24px + var(--kb-rail-reserve, 0px));
 }
 
 .ks-session-stage[data-floating-board='true'] :is([data-slot='message-scroller-button'], .ks-jump) {
   inset-inline-start: calc(
-    (100% - var(--kb-scrollbar-gutter, 0px) - var(--kb-rail-width, 0px)) / 2
+    (100% - var(--kb-scrollbar-gutter, 0px) - var(--kb-rail-reserve, 0px)) / 2
   );
 }
 
@@ -2150,20 +2229,32 @@
 }
 
 .ks-session-stage[data-board-glide][data-board-glide-ready='true']
-  :is(.kb-floating-rail .kb-project-card, .kb-floating-rail .kb-float-sections > .kb-rail-slot) {
+  :is(
+    .kb-floating-rail .kb-project-card,
+    .kb-floating-rail .kb-quota-card,
+    .kb-floating-rail .kb-float-sections > .kb-rail-slot
+  ) {
   transition: none;
   will-change: transform, opacity;
 }
 
 .ks-session-stage[data-board-glide-dir='open'][data-board-glide-ready='true']
-  :is(.kb-floating-rail .kb-project-card, .kb-floating-rail .kb-float-sections > .kb-rail-slot) {
+  :is(
+    .kb-floating-rail .kb-project-card,
+    .kb-floating-rail .kb-quota-card,
+    .kb-floating-rail .kb-float-sections > .kb-rail-slot
+  ) {
   animation:
     kb-board-rail-open 300ms var(--ease) var(--kb-card-delay, 0ms) both,
     kb-board-rail-fade-in 220ms var(--ease-standard) var(--kb-card-delay, 0ms) both;
 }
 
 .ks-session-stage[data-board-glide-dir='close'][data-board-glide-ready='true']
-  :is(.kb-floating-rail .kb-project-card, .kb-floating-rail .kb-float-sections > .kb-rail-slot) {
+  :is(
+    .kb-floating-rail .kb-project-card,
+    .kb-floating-rail .kb-quota-card,
+    .kb-floating-rail .kb-float-sections > .kb-rail-slot
+  ) {
   animation:
     kb-board-rail-close 300ms cubic-bezier(0.32, 0, 0.24, 1) var(--kb-card-delay, 0ms) both,
     kb-board-rail-fade-out 300ms cubic-bezier(0.32, 0, 0.24, 1) var(--kb-card-delay, 0ms) both;
@@ -2575,7 +2666,56 @@
   box-shadow: var(--shell-card-shadow-hover);
 }
 
-.kb-floating-rail .kb-project-detail {
+.kb-floating-rail .kb-proj-quick {
+  border-top: var(--hairline) solid var(--border-subtle);
+}
+
+.kb-proj-explorer {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  min-width: 0;
+  padding: 7px 14px;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
+  color: var(--text-secondary);
+  text-align: left;
+  outline: none;
+  transition:
+    background-color var(--duration-fast) ease,
+    color var(--duration-fast) ease;
+}
+
+.kb-proj-explorer:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.kb-proj-explorer:focus-visible {
+  outline: 1.5px solid var(--focus-ring-color);
+  outline-offset: -1.5px;
+}
+
+.kb-proj-explorer__icon {
+  flex: none;
+  color: var(--text-tertiary);
+  transition: color var(--duration-fast) ease;
+}
+
+.kb-proj-explorer:hover .kb-proj-explorer__icon {
+  color: var(--text-primary);
+}
+
+.kb-proj-explorer__label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kb-project-detail {
   background: var(--bg-surface);
 }
 
@@ -3643,4 +3783,276 @@ mark.kl-hit--cur {
   .kl-keys {
     display: none;
   }
+}
+
+/* ============================================================================
+   Board Account Plan Limits Card (with per-account filter)
+   ============================================================================ */
+.kb-quota-head {
+  padding-inline: 10px 10px;
+}
+
+.kb-quota-count {
+  flex: none;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--bg-hover);
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 16px;
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+.kb-quota-controls {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+}
+
+.kb-quota-icon-btn {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  color: var(--text-tertiary);
+  outline: none;
+  transition:
+    background-color var(--duration-fast) ease,
+    color var(--duration-fast) ease;
+}
+
+.kb-quota-icon-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.kb-quota-icon-btn[data-active='true'] {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.kb-quota-icon-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.kb-quota-icon-btn:focus-visible {
+  outline: 1.5px solid var(--focus-ring-color);
+  outline-offset: -1.5px;
+}
+
+.kb-quota-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 6px 10px 4px;
+}
+
+.kb-quota-filter {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 9px;
+  border: var(--hairline) solid var(--border-subtle);
+  border-radius: 9px;
+  background: var(--bg-subtle);
+}
+
+.kb-quota-filter__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.kb-quota-filter__hint {
+  min-width: 0;
+  font-size: 11px;
+  line-height: 15px;
+  color: var(--text-tertiary);
+}
+
+.kb-quota-filter__all {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 5px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  outline: none;
+  transition:
+    background-color var(--duration-fast) ease,
+    color var(--duration-fast) ease;
+}
+
+.kb-quota-filter__all:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.kb-quota-filter__list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.kb-quota-filter__row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  min-width: 0;
+  padding: 5px 6px;
+  border-radius: 6px;
+  font-size: 12px;
+  color: var(--text-primary);
+  text-align: left;
+  outline: none;
+  transition:
+    background-color var(--duration-fast) ease,
+    opacity var(--duration-fast) ease;
+}
+
+.kb-quota-filter__row:hover {
+  background: var(--bg-hover);
+}
+
+.kb-quota-filter__row[data-checked='false'] {
+  color: var(--text-tertiary);
+}
+
+.kb-quota-filter__row:focus-visible {
+  outline: 1.5px solid var(--focus-ring-color);
+  outline-offset: -1.5px;
+}
+
+.kb-quota-check {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 15px;
+  height: 15px;
+  border: 1px solid var(--border-default);
+  border-radius: 4px;
+  background: var(--bg-surface);
+  color: var(--on-fill);
+  transition:
+    background-color var(--duration-fast) ease,
+    border-color var(--duration-fast) ease;
+}
+
+.kb-quota-filter__row[data-checked='true'] .kb-quota-check {
+  border-color: var(--shell-accent);
+  background: var(--shell-accent);
+}
+
+.kb-quota-filter__name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kb-quota-filter__tier {
+  flex: none;
+  max-width: 88px;
+  overflow: hidden;
+  font-size: 10.5px;
+  color: var(--text-tertiary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kb-quota-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.kb-quota-item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 9px 9px;
+  border: var(--hairline) solid var(--border-subtle);
+  border-radius: 10px;
+  background: var(--bg-surface);
+}
+
+.kb-quota-item__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  padding: 1px 2px;
+  border-radius: 5px;
+  text-align: left;
+  outline: none;
+  transition: background-color var(--duration-fast) ease;
+}
+
+.kb-quota-item__head:hover {
+  background: var(--bg-hover);
+}
+
+.kb-quota-item__head:focus-visible {
+  outline: 1.5px solid var(--focus-ring-color);
+  outline-offset: -1.5px;
+}
+
+.kb-quota-item__who {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.kb-quota-item__name {
+  min-width: 0;
+  overflow: hidden;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kb-quota-item__host {
+  min-width: 0;
+  overflow: hidden;
+  font-size: 11px;
+  color: var(--text-tertiary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kb-quota-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  padding: 14px 10px;
+  border: var(--hairline) dashed var(--border-subtle);
+  border-radius: 10px;
+  text-align: center;
+}
+
+.kb-quota-empty__title {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+.kb-quota-empty__hint {
+  margin-bottom: 4px;
+  font-size: 11px;
+  color: var(--text-tertiary);
 }

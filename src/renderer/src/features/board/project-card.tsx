@@ -1,8 +1,15 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
-import { ArrowDown01Icon, Copy01Icon, GitBranchIcon, Tick02Icon } from '@hugeicons/core-free-icons'
+import {
+  ArrowDown01Icon,
+  Copy01Icon,
+  FolderOpenIcon,
+  GitBranchIcon,
+  Tick02Icon,
+} from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { SessionSummary } from '@shared/agent-host'
 import { Button } from '@renderer/components/ui/button'
+import { toast } from '@renderer/components/ui/toast'
 import { openGitPane } from '@renderer/features/git/pane/open-pane'
 import { contextSummary, shownUsage } from '@renderer/features/session/composer/context-bar'
 import { useHostInfo } from '@renderer/features/session/composer/host-info'
@@ -12,7 +19,9 @@ import { PaneIcon } from '@renderer/features/shell/panel-button'
 import { ProjectMark } from '@renderer/features/shell/project-icon'
 import { useTokenUnit } from '@renderer/hooks/use-token-unit'
 import { basename, exactCount, tokens } from '@renderer/lib/format'
+import { errorMessage } from '@renderer/lib/host'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
+import { isMac, isWeb, isWindows } from '@renderer/lib/platform'
 import { sessionFolder } from '@renderer/lib/session-folder'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useGitStore } from '@renderer/stores/git'
@@ -80,6 +89,22 @@ export function ProjectCard({
 
   const rawPath = hostPath(workFolder)
   const shortPath = shortenDisplayPath(rawPath)
+  const canOpenFolder = hostId === null && !isWeb && rawPath.length > 0
+  const explorerLabel = isWindows
+    ? t('project.openInExplorer')
+    : isMac
+      ? t('project.openInFinder')
+      : t('project.openInFileManager')
+  const openInExplorer = () => {
+    const shellApi = typeof window !== 'undefined' ? window.kettu?.shell : undefined
+    const run = shellApi?.openFolder
+      ? shellApi.openFolder(rawPath)
+      : shellApi?.showItem?.(rawPath)
+    if (!run) return
+    void run.catch((error: unknown) => {
+      toast(errorMessage(error))
+    })
+  }
   const folderName = basename(rawPath)
   const showFolder =
     !summary.scratch &&
@@ -264,6 +289,20 @@ export function ProjectCard({
           </div>
         )}
       </button>
+
+      {canOpenFolder && (
+        <div className="kb-proj-quick">
+          <button
+            type="button"
+            className="kb-proj-explorer"
+            title={rawPath}
+            onClick={openInExplorer}
+          >
+            <PaneIcon icon={FolderOpenIcon} size={13} className="kb-proj-explorer__icon" />
+            <span className="kb-proj-explorer__label">{explorerLabel}</span>
+          </button>
+        </div>
+      )}
 
       <Fold id={foldId} open={open}>
         <div className="kb-project-detail">

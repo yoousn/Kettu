@@ -286,6 +286,7 @@
   "shell": {
     "notFound": "Could not open “{{name}}”: the file no longer exists",
     "notFile": "Could not open “{{name}}”: only files can be opened with the default app",
+    "notFolder": "Could not open “{{name}}”: path is not a folder",
     "executable": "Could not open “{{name}}”: executable files and scripts can’t be opened directly",
     "openFailed": "Could not open “{{name}}”: {{reason}}"
   },

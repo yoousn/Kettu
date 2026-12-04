@@ -72,8 +72,24 @@
     "contextDetail": "{{percent}}% ({{used}} / {{cap}})",
     "openGit": "Open Git",
     "openTerminal": "Terminal",
+    "openInExplorer": "Open in File Explorer",
+    "openInFinder": "Open in Finder",
+    "openInFileManager": "Open in File Manager",
     "copyPath": "Copy path",
     "pathCopied": "Copied"
+  },
+  "quota": {
+    "title": "Plan limits",
+    "filter": "Choose accounts",
+    "filterHint": "Select which accounts to show on the board",
+    "showAll": "Show all",
+    "refresh": "Refresh limits",
+    "openUsage": "Open Usage",
+    "emptyFiltered": "All accounts are hidden",
+    "emptyFilteredHint": "Click the filter button above to show accounts",
+    "selectedCount": "{{shown}}/{{total}}",
+    "rollup_one": "{{count}} account",
+    "rollup_other": "{{count}} accounts"
   },
   "earlier": {
     "subagents": "Sub-agents",

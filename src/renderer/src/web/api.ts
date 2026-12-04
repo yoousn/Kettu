@@ -666,6 +666,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       showDataFolder: async () => copyPath((await hostInfo()).userDataPath),
       showItem: (path) => copyPath(path),
       openFile: () => unsupported('open files in another app'),
+      openFolder: (path) => copyPath(path),
     },
     // The host's files open in apps on the host, which a browser cannot start.
     editors: {

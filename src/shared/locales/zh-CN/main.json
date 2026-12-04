@@ -280,6 +280,7 @@
   "shell": {
     "notFound": "无法打开“{{name}}”：文件已不存在",
     "notFile": "无法打开“{{name}}”：只能用默认应用打开普通文件",
+    "notFolder": "无法打开“{{name}}”：该路径不是文件夹",
     "executable": "无法打开“{{name}}”：不能直接打开可执行文件或脚本",
     "openFailed": "无法打开“{{name}}”：{{reason}}"
   },
