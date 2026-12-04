@@ -139,6 +139,7 @@ import {
   canEditAt,
   hasAgentOutput,
   lastSwitchAt,
+  isOwnPrompt,
   promptLine,
   promptOccurrence,
   turnsFrom,
@@ -570,6 +571,8 @@ import {
 } from '@shared/git'
 import type { TurnUndoFileDigest, TurnUndoPreview, TurnUndoResult } from '@shared/turn-undo'
 import { applyTurnUndo, previewTurnUndo } from './turn-undo'
+import { createExec, type ExecRunner } from './git/exec'
+import { captureGitSnapshot, restoreGitSnapshot, type GitTurnSnapshot } from './rewind-files'
 import type { GitEventDraft, GitServiceApi } from './git/api'
 import {
   canonicalizePath,
@@ -3274,6 +3277,8 @@ export class SessionManager {
   private promptPrefixSweepTimer: ReturnType<typeof setTimeout> | null = null
   /** Whether a sweep of unreferenced prompt prefix files is waiting to run. */
   private promptPrefixSweepPending = false
+  /** Dedicated git exec runner for non-intrusive pre-turn working-tree snapshots. */
+  private readonly snapshotExec: ExecRunner
 
   constructor(private readonly deps: SessionManagerDeps) {
     this.hostId = deps.hostId ?? 'local'
@@ -3289,6 +3294,7 @@ export class SessionManager {
     }
     this.timings = baseTimings
     this.now = deps.now ?? Date.now
+    this.snapshotExec = createExec(() => process.env, { platform: deps.platform })
     deps.agents.hooks = {
       liveSessions: (agentId) => this.connectedCount(agentId),
       activeSessions: (agentId) => this.connectedCount(agentId, false),
@@ -18664,9 +18670,9 @@ export class SessionManager {
     if (own.length > 0 && !poisonedAgyNew)
       void this.deps.agents.noteOptionsObserved?.(agentId, live.record.projectPath)
     // A remembered value that a later change outside Kettu replaced is not set again.
-    // Workflow step sessions carry explicit/inherited task picks rather than remembered defaults,
-    // and Bot sessions preserve explicitly configured model/effort overrides against folder changes.
-    if (live.record.origin !== 'task') {
+    // Workflow step sessions, start_session children, and Bot sessions carry explicit picks rather
+    // than remembered defaults, so they must not be stripped by folder default shifts.
+    if (live.record.origin !== 'task' && live.record.startedBy === undefined) {
       const isBotSession = live.record.origin === 'bot_main' || live.record.origin === 'bot_work'
       for (const { option, wanted } of replaced) {
         if (isBotSession && live.explicitStartCategories?.has(option.category)) continue
@@ -22911,7 +22917,7 @@ export class SessionManager {
     let resumed = false
     const afterCleanIdleRelease = this.cleanIdleReleased.delete(live.id)
     if (record.acpSessionId === '') {
-      // An agent taking the session over that never had it, or a carried fork awaiting its first turn.
+      // An agent taking the session over that never had it, a carried fork, or an ACP session renewed after rewind.
       let attach = await this.attachOptions(live.id, record, runtime, { freshPrefix: true })
       if (resumeFullAccess) attach = { ...attach, fullAccess: true }
       if (options?.signal) attach = { ...attach, signal: options.signal }
@@ -22925,13 +22931,15 @@ export class SessionManager {
         attach.providerLaunch?.bridgeLease?.release()
         throw error
       }
-      this.deps.options?.started(
-        record.agentId,
-        config,
-        pathKey(record.projectPath, this.deps.platform),
-        modelLevels,
-        modelSpeeds,
-      )
+      if (takeover) {
+        this.deps.options?.started(
+          record.agentId,
+          config,
+          pathKey(record.projectPath, this.deps.platform),
+          modelLevels,
+          modelSpeeds,
+        )
+      }
       if (config.length > 0) {
         void this.deps.agents.noteOptionsObserved?.(record.agentId, record.projectPath)
       }
@@ -28199,6 +28207,13 @@ export class SessionManager {
         return
       }
       if (turn.ended) return
+      if (attempt === 0 && turn.entryId) {
+        const promptEntry = live.thread.byId[turn.entryId]
+        if (isOwnPrompt(promptEntry) && !live.record.turnSnapshots?.[turn.entryId]) {
+          await this.captureTurnSnapshot(live, turn.entryId)
+          if (turn.ended) return
+        }
+      }
       try {
         const resolved = await this.resolveAttachments(live, turn.content)
         if (turn.ended) return
@@ -31377,7 +31392,8 @@ export class SessionManager {
     sessionId: string,
     entryId: string,
     draft: UserContent[],
-  ): Promise<{ content: UserContent[] }> {
+    filesMode?: 'keep' | 'revert',
+  ): Promise<{ content: UserContent[]; filesReverted?: boolean; filesWarning?: string }> {
     this.assertRegistered(sessionId)
     const record = this.recordOf(sessionId)
     if (record.origin === 'subagent') {
@@ -31391,7 +31407,8 @@ export class SessionManager {
       throw new HostError('busy', t('rewind.starting'))
     }
     const agent = this.deps.agents.name(live.record.agentId)
-    if (!this.deps.agents.status(live.record.agentId).capabilities.rewind) {
+    const agentCaps = this.deps.agents.status(live.record.agentId).capabilities
+    if (!agentCaps.rewind) {
       throw new HostError('restricted', t('rewind.unsupported', { agent }))
     }
     if (live.record.noRewind) throw new HostError('restricted', t('rewind.olderThread'))
@@ -31428,14 +31445,25 @@ export class SessionManager {
       priorCutBefore !== undefined &&
       previewAside[0] !== undefined &&
       previewAside[0].pos >= priorCutBefore
+    const effectiveFileMode: 'keep' | 'revert' =
+      filesMode ?? (agentCaps.rewindFiles ? 'revert' : 'keep')
+    let filesReverted = false
+    let filesWarning: string | undefined
+    let fileBackup: GitTurnSnapshot | undefined = priorBefore?.fileBackup
     // When rewinding an entry added after an already-pending cut (e.g. a failed send while
     // rewound), keep the earlier staged cut instead of trying to stage an unsent prompt.
-    if (!afterPriorBefore) {
-      await this.stageRewind(
-        live,
-        point,
-        previewAside.map(({ entry: item }) => item),
-      )
+    if (!afterPriorBefore && effectiveFileMode === 'revert') {
+      const previewEntries = previewAside.map(({ entry: item }) => item)
+      const nativeRewinder = await this.fileRewinder(live)
+      if (nativeRewinder) {
+        await this.stageRewind(live, point, previewEntries)
+        filesReverted = true
+      } else {
+        const outcome = await this.revertFilesForRewind(live, entryId, previewEntries)
+        if (outcome.backup && !fileBackup) fileBackup = outcome.backup
+        if (outcome.reverted) filesReverted = true
+        if (outcome.warning) filesWarning = outcome.warning
+      }
     }
     const content = await this.composerCopy(live, entry.content)
     const aside = suffixAt()
@@ -31456,12 +31484,16 @@ export class SessionManager {
     const stowed = lastTurn ? { ...lastTurn } : undefined
     if (stowed) delete stowed.continuesAt
     const currentUsage = live.thread.session.usage
+    const finalFileMode: 'keep' | 'revert' =
+      prior?.fileMode === 'revert' || effectiveFileMode === 'revert' ? 'revert' : 'keep'
     live.record.rewound = {
       entryId: afterPrior ? prior.entryId : entryId,
       turns: turnsFrom(live.thread, at) + (prior?.turns ?? 0),
       draft: prior?.draft ?? draft,
       used: prior ? prior.used : currentUsage && !currentUsage.pending ? currentUsage.used : null,
       point: afterPrior ? prior.point : point,
+      fileMode: finalFileMode,
+      ...(fileBackup ? { fileBackup } : {}),
       ...(carry ? { carry } : {}),
       ...(stowed ? { lastTurn: stowed } : {}),
     }
@@ -31512,7 +31544,98 @@ export class SessionManager {
     this.touch(live.id)
     this.checkpoint(live)
     this.deps.diagnostics.event(live.record.agentId, 'session rewound', live.id)
-    return { content }
+    return {
+      content,
+      ...(filesReverted ? { filesReverted: true } : {}),
+      ...(filesWarning ? { filesWarning } : {}),
+    }
+  }
+
+  /** Captures a lightweight non-intrusive Git tree snapshot before a user turn runs. */
+  private async captureTurnSnapshot(live: Live, entryId: string): Promise<void> {
+    const workDir = this.workFolder(live.id)
+    if (!workDir) return
+    try {
+      const snap = await captureGitSnapshot(workDir, this.snapshotExec.exec)
+      if (!snap) return
+      const next: Record<string, GitTurnSnapshot> = { ...(live.record.turnSnapshots ?? {}) }
+      next[entryId] = snap
+      const keys = Object.keys(next)
+      if (keys.length > 50) {
+        for (const old of keys.slice(0, keys.length - 50)) delete next[old]
+      }
+      live.record.turnSnapshots = next
+      this.save(live)
+    } catch {
+      // Snapshot capture is best-effort and must never delay or fail a turn.
+    }
+  }
+
+  /**
+   * Reverts workspace files to their state right before `entryId` ran: prefers the non-intrusive
+   * Git tree snapshot captured for that turn, falling back to reverse-applying tool diffs when
+   * outside Git or when rewinding a turn recorded before snapshots existed.
+   */
+  private async revertFilesForRewind(
+    live: Live,
+    entryId: string,
+    suffix: readonly ThreadEntry[],
+  ): Promise<{ reverted: boolean; backup?: GitTurnSnapshot; warning?: string }> {
+    const workDir = this.workFolder(live.id)
+    if (!workDir) return { reverted: false }
+    const snap = live.record.turnSnapshots?.[entryId]
+    if (snap) {
+      const res = await restoreGitSnapshot(workDir, snap, this.snapshotExec.exec, this.deps.platform)
+      if (res.status === 'restored' || res.status === 'unchanged') {
+        return { reverted: res.status === 'restored', backup: res.backup }
+      }
+      if (res.status === 'error') {
+        return { reverted: false, backup: res.backup, warning: res.error }
+      }
+      // status === 'missing': fall through to tool-diff undo fallback
+    }
+    const toolEntries = suffix.filter(
+      (item): item is ToolEntry =>
+        item.kind === 'tool' &&
+        item.status === 'completed' &&
+        item.undone !== true &&
+        (item.content.some((c) => c.type === 'diff') ||
+          item.toolKind === 'delete' ||
+          item.toolKind === 'move'),
+    )
+    if (toolEntries.length === 0) return { reverted: false }
+    const additionalRoots = await this.turnUndoAdditionalRoots(live.record)
+    try {
+      const preview = await previewTurnUndo({
+        workRoot: workDir,
+        ...(additionalRoots.length > 0 ? { additionalRoots } : {}),
+        entries: toolEntries,
+        platform: this.deps.platform,
+        alreadyUndone: false,
+      })
+      if (!preview.canApply) {
+        return {
+          reverted: false,
+          warning:
+            preview.conflicts.length > 0 ||
+            preview.affectedFiles.some((file) => file.status !== 'ready')
+              ? t('rewind.filesPartial')
+              : undefined,
+        }
+      }
+      const applied = await applyTurnUndo({
+        workRoot: workDir,
+        ...(additionalRoots.length > 0 ? { additionalRoots } : {}),
+        entries: toolEntries,
+        expectedDigests: preview.fileDigests,
+        platform: this.deps.platform,
+        alreadyUndone: false,
+      })
+      if (applied.status === 'applied') return { reverted: true }
+      return { reverted: false, warning: t('rewind.filesPartial') }
+    } catch (error) {
+      return { reverted: false, warning: (error as Error).message }
+    }
   }
 
   /** Stops what runs in a session an edit goes back in: its turn, subagents and its agent's session. */
@@ -31598,7 +31721,7 @@ export class SessionManager {
    * Put back: the turns an edit set aside return where they were, with the context and the last
    * turn's ending they had; what the composer held before is handed back.
    */
-  async putBack(sessionId: string): Promise<{ draft: UserContent[] }> {
+  async putBack(sessionId: string): Promise<{ draft: UserContent[]; filesRestored?: boolean }> {
     this.assertRegistered(sessionId)
     const live = await this.revive(sessionId)
     await this.ensureWhole(live)
@@ -31608,7 +31731,25 @@ export class SessionManager {
     if (live.rewinding || live.switchingBranch || (live.turn && !live.turn.ended)) {
       throw busyError(live.thread.session.status)
     }
-    await this.unstageRewind(live)
+    let filesRestored = false
+    if (rewound.fileMode !== 'keep') {
+      const nativeRewinder = await this.fileRewinder(live)
+      if (nativeRewinder) {
+        await this.unstageRewind(live)
+        filesRestored = true
+      } else if (rewound.fileBackup) {
+        const workDir = this.workFolder(live.id)
+        if (workDir) {
+          const res = await restoreGitSnapshot(
+            workDir,
+            rewound.fileBackup,
+            this.snapshotExec.exec,
+            this.deps.platform,
+          )
+          if (res.status === 'restored') filesRestored = true
+        }
+      }
+    }
     if (live.record.rewound !== rewound || live.setAside !== aside) {
       throw new HostError('restricted', t('rewind.nothing'))
     }
@@ -31618,7 +31759,7 @@ export class SessionManager {
       (item) =>
         item.type !== 'ref' || item.ref.kind !== 'attachment' || held.has(item.ref.attachment.id),
     )
-    return { draft }
+    return { draft, ...(filesRestored ? { filesRestored: true } : {}) }
   }
 
   /**
@@ -31766,68 +31907,85 @@ export class SessionManager {
     const agent = this.deps.agents.name(record.agentId)
     let from = record.acpSessionId
     let cut: RewoundSession = { sessionId: from }
+    let carriedOnCut = false
     if (from !== '') {
       const runtime = await this.deps.agents.ensureReady(record.agentId)
       const { connection } = runtime
-      if (!runtime.init.capabilities.rewind || !connection.rewindSession) {
+      if (!runtime.init.capabilities.rewind) {
         throw new HostError('restricted', t('rewind.unsupported', { agent }))
       }
-      if (connection.rewindsOpen) {
-        await this.connect(live)
-        from = record.acpSessionId
-        cut = { sessionId: from }
-      }
-      if (from !== '') {
-        try {
-          cut = await connection.rewindSession(
-            from,
-            await this.cwdOf(live),
-            rewound.point,
-            record.customTitle ?? live.thread.session.title,
-          )
-        } catch (error) {
-          const asideEntries = (live.setAside ?? []).map(({ entry }) => entry)
-          // Cutting before the very first prompt always starts from a fresh empty session, so a
-          // missing transcript (e.g. a first turn cancelled or hung before flushing) can cut cleanly.
-          const currentAt = live.turn?.entryId ? live.thread.order.indexOf(live.turn.entryId) : -1
-          const priorIds =
-            currentAt >= 0 ? live.thread.order.slice(0, currentAt) : live.thread.order
-          const hasPriorTurns = priorIds.some((id) => live.thread.byId[id]?.kind === 'user')
-          if (error instanceof RewindPointMissingError && !hasPriorTurns) {
-            cut = { sessionId: '' }
-          } else if (
-            // Only treat a missing rewind point as "agent is already before this cut" when the
-            // set-aside suffix has no agent-recorded output (e.g. a trailing turn that failed before
-            // entering the agent's own history).
-            error instanceof RewindPointMissingError &&
-            asideEntries.length > 0 &&
-            !hasAgentOutput(asideEntries)
-          ) {
-            cut = { sessionId: from }
-          } else if (error instanceof RewindPointMissingError) {
-            // 底层历史确已缺失目标回退点：清除坏回退挂起态并恢复原对话，给出可操作兜底提示。
-            if (live.record === record && record.rewound === rewound) {
-              await this.restoreFailedRewind(live, record, rewound)
+      if (!connection.rewindSession) {
+        // ACP / generic fallback rewind: replace the backing session with a fresh one and carry
+        // the truncated conversation into the next prompt via Kettu's handover context.
+        cut = { sessionId: '' }
+        const currentAt = live.turn?.entryId ? live.thread.order.indexOf(live.turn.entryId) : -1
+        const priorIds =
+          currentAt >= 0 ? live.thread.order.slice(0, currentAt) : live.thread.order
+        if (priorIds.some((id) => live.thread.byId[id]?.kind === 'user')) {
+          carriedOnCut = true
+        }
+      } else {
+        if (connection.rewindsOpen) {
+          await this.connect(live)
+          from = record.acpSessionId
+          cut = { sessionId: from }
+        }
+        if (from !== '') {
+          try {
+            cut = await connection.rewindSession(
+              from,
+              await this.cwdOf(live),
+              rewound.point,
+              record.customTitle ?? live.thread.session.title,
+            )
+          } catch (error) {
+            const asideEntries = (live.setAside ?? []).map(({ entry }) => entry)
+            // Cutting before the very first prompt always starts from a fresh empty session, so a
+            // missing transcript (e.g. a first turn cancelled or hung before flushing) can cut cleanly.
+            const currentAt = live.turn?.entryId ? live.thread.order.indexOf(live.turn.entryId) : -1
+            const priorIds =
+              currentAt >= 0 ? live.thread.order.slice(0, currentAt) : live.thread.order
+            const hasPriorTurns = priorIds.some((id) => live.thread.byId[id]?.kind === 'user')
+            if (error instanceof RewindPointMissingError && !hasPriorTurns) {
+              cut = { sessionId: '' }
+            } else if (
+              // Only treat a missing rewind point as "agent is already before this cut" when the
+              // set-aside suffix has no agent-recorded output (e.g. a trailing turn that failed before
+              // entering the agent's own history).
+              error instanceof RewindPointMissingError &&
+              asideEntries.length > 0 &&
+              !hasAgentOutput(asideEntries)
+            ) {
+              cut = { sessionId: from }
+            } else if (error instanceof RewindPointMissingError) {
+              // 底层历史确已缺失目标回退点：清除坏回退挂起态并恢复原对话，给出可操作兜底提示。
+              if (live.record === record && record.rewound === rewound) {
+                await this.restoreFailedRewind(live, record, rewound)
+              }
+              const mapped = agentError(error)
+              throw new HostError(
+                mapped.code,
+                t('rewind.failedMissing', { reason: mapped.message }),
+                mapped.data,
+              )
+            } else {
+              const mapped = agentError(error)
+              throw new HostError(
+                mapped.code,
+                t('rewind.failed', { reason: mapped.message }),
+                mapped.data,
+              )
             }
-            const mapped = agentError(error)
-            throw new HostError(
-              mapped.code,
-              t('rewind.failedMissing', { reason: mapped.message }),
-              mapped.data,
-            )
-          } else {
-            const mapped = agentError(error)
-            throw new HostError(
-              mapped.code,
-              t('rewind.failed', { reason: mapped.message }),
-              mapped.data,
-            )
           }
         }
       }
     }
     if (live.record !== record || record.rewound !== rewound) return
     const aside = new Set((live.setAside ?? []).map(({ entry }) => entry.id))
+    if (record.turnSnapshots) {
+      for (const id of aside) delete record.turnSnapshots[id]
+      if (Object.keys(record.turnSnapshots).length === 0) delete record.turnSnapshots
+    }
     if (record.memorySentAt && aside.has(record.memorySentAt)) {
       delete record.memorySentTo
       delete record.memorySentAt
@@ -31869,7 +32027,11 @@ export class SessionManager {
         ...(live.thread.session.status === 'ready' ? { status: 'closed' } : {}),
       })
     }
-    if (rewound.carry) record.carry = rewound.carry
+    if (rewound.carry) {
+      record.carry = carriedOnCut ? { ...rewound.carry, fromTurn: 1 } : rewound.carry
+    } else if (carriedOnCut) {
+      record.carry = { entryId: RECOVERED_CARRY_ID, fromTurn: 1 }
+    }
     delete record.rewound
     live.setAside = null
     live.setAsideDirty = true
@@ -41946,6 +42108,7 @@ export class SessionManager {
     this.updateAutoResuming.clear()
     this.updateAutoResumeLaunching.clear()
     this.stopped = true
+    this.snapshotExec.killAll()
     for (const live of this.live.values()) {
       // 应用退出落盘前先结算未决的 bot_target_access 卡片并清理定时器，避免重启后残留 outcome=null。
       this.reconcileBotTargetAccess(live, { force: 'ended', notify: false, persistNow: false })

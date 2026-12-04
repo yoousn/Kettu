@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import {
   ComputerTerminal01Icon,
   File01Icon,
@@ -16,6 +16,8 @@ import { timeLeft, tokens } from '@renderer/lib/format'
 import { agentsOn, useAgentsStore } from '@renderer/stores/agents'
 import { hostOfSession } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
+
+export type RewindFilesChoice = 'keep' | 'revert'
 
 /** What an edit from the entry takes away and stops, for its confirmation. */
 export interface EditFacts {
@@ -40,9 +42,13 @@ export function EditConfirm({
   sessionId: string
   facts: EditFacts
   onCancel: () => void
-  onEdit: () => void
+  onEdit: (files: RewindFilesChoice) => void
 }) {
   const { t } = useTranslation(['session', 'common'])
+  const showFileChoice = facts.files > 0 || facts.commands || facts.filesBack
+  const [filesChoice, setFilesChoice] = useState<RewindFilesChoice>(() =>
+    facts.filesBack ? 'revert' : 'keep',
+  )
   return (
     <div className="kettu-edit">
       <b>{t('editFrom.title')}</b>
@@ -54,22 +60,52 @@ export function EditConfirm({
             {t('editFrom.stopsTasks', { count: facts.tasks })}
           </Fact>
         )}
-        {facts.filesBack ? (
-          (facts.files > 0 || facts.commands) && (
-            <Fact icon={File01Icon}>{t('editFrom.filesBack')}</Fact>
-          )
-        ) : facts.files > 0 ? (
+        {!showFileChoice && facts.files > 0 && (
           <Fact icon={File01Icon}>{t('editFrom.files', { count: facts.files })}</Fact>
-        ) : (
-          facts.commands && <Fact icon={File01Icon}>{t('editFrom.filesStay')}</Fact>
         )}
         <CacheFact sessionId={sessionId} kept={facts.kept} />
       </ul>
+      {showFileChoice && (
+        <div
+          className="kettu-edit__choices"
+          role="radiogroup"
+          aria-label={t('editFrom.filesChoiceLabel')}
+        >
+          <button
+            type="button"
+            role="radio"
+            aria-checked={filesChoice === 'keep'}
+            data-selected={filesChoice === 'keep' || undefined}
+            className="kettu-edit__choice"
+            onClick={() => setFilesChoice('keep')}
+          >
+            <span className="kettu-edit__dot" aria-hidden="true" />
+            <span className="kettu-edit__choice-text">
+              <strong>{t('editFrom.keepFiles')}</strong>
+              <span>{t('editFrom.keepFilesHint')}</span>
+            </span>
+          </button>
+          <button
+            type="button"
+            role="radio"
+            aria-checked={filesChoice === 'revert'}
+            data-selected={filesChoice === 'revert' || undefined}
+            className="kettu-edit__choice"
+            onClick={() => setFilesChoice('revert')}
+          >
+            <span className="kettu-edit__dot" aria-hidden="true" />
+            <span className="kettu-edit__choice-text">
+              <strong>{t('editFrom.revertFiles')}</strong>
+              <span>{t('editFrom.revertFilesHint')}</span>
+            </span>
+          </button>
+        </div>
+      )}
       <div className="kettu-edit__actions">
         <Button variant="outline" size="dialog" onClick={onCancel}>
           {t('common:actions.cancel')}
         </Button>
-        <Button size="dialog" autoFocus onClick={onEdit}>
+        <Button size="dialog" autoFocus onClick={() => onEdit(filesChoice)}>
           {t('editFrom.confirm')}
         </Button>
       </div>

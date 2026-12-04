@@ -10,7 +10,7 @@ import { i18n } from '@renderer/lib/i18n'
 import { agentsOn, useAgentsStore } from '@renderer/stores/agents'
 import { hostOfSession, sessionArchived, useSessionsStore } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
-import { EditConfirm, type EditFacts } from './edit-confirm'
+import { EditConfirm, type EditFacts, type RewindFilesChoice } from './edit-confirm'
 
 // Where each entry is and where the latest agent switch is, once per order of a thread.
 const places = new WeakMap<readonly string[], { at: Map<string, number>; switchAt: number }>()
@@ -97,9 +97,20 @@ export function editFacts(state: ThreadState, entryId: string): EditFacts | null
 const asks = (facts: EditFacts): boolean =>
   facts.turns > 1 || facts.files > 0 || facts.commands || facts.running || facts.tasks > 0
 
-async function edit(sessionId: string, entryId: string): Promise<void> {
+async function edit(
+  sessionId: string,
+  entryId: string,
+  files?: RewindFilesChoice,
+): Promise<void> {
   try {
-    await editFromMessage(sessionId, entryId)
+    const result = await editFromMessage(sessionId, entryId, files)
+    if (result.filesWarning) {
+      toast(i18n.t('session:editFrom.filesWarning', { warning: result.filesWarning }), undefined, {
+        tone: 'warning',
+      })
+    } else if (result.filesReverted) {
+      toast(i18n.t('session:editFrom.filesReverted'))
+    }
   } catch (error) {
     toast(i18n.t('session:editFrom.failed', { error: errorMessage(error) }), undefined, {
       tone: 'warning',
@@ -140,9 +151,9 @@ export function useEditFrom(
             sessionId={sessionId}
             facts={asking.facts}
             onCancel={() => setAsking(null)}
-            onEdit={() => {
+            onEdit={(files) => {
               setAsking(null)
-              void edit(sessionId, entryId)
+              void edit(sessionId, entryId, files)
             }}
           />
         </PopoverContent>

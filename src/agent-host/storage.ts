@@ -607,6 +607,8 @@ export interface SessionRecord {
   cancelledLimit?: CancelledLimitWindow
   /** An edit from a message set the turns from it aside; its agent's session is cut at the next send. */
   rewound?: RewoundRecord
+  /** Non-intrusive Git working-tree snapshots captured before user turns, keyed by user entry id. */
+  turnSnapshots?: Record<string, StoredTurnSnapshot>
   /** The latest takeover's carry and the prompt it went with, for an edit from that prompt. */
   carried?: { entryId: string; carry: PendingCarry }
   /**
@@ -641,6 +643,11 @@ export interface CancelledLimitWindow {
   resetsAt: number
 }
 
+export interface StoredTurnSnapshot {
+  repoRoot: string
+  treeHash: string
+}
+
 /** An edit from a message, until the next send cuts the agent's own session or Put back undoes it. */
 export interface RewoundRecord {
   /** The edited message, the first of the entries set aside. */
@@ -656,6 +663,10 @@ export interface RewoundRecord {
   carry?: PendingCarry
   /** How the last turn set aside ended, which Put back restores. */
   lastTurn?: LastTurn
+  /** Whether file edits since `entryId` were kept or reverted when rewinding. */
+  fileMode?: 'keep' | 'revert'
+  /** Snapshot of the workspace taken right before file revert, so Put back restores it. */
+  fileBackup?: StoredTurnSnapshot
 }
 
 export const PROMPT_PREFIX_HASH_RE = /^[0-9a-f]{64}$/
@@ -1527,6 +1538,30 @@ function forkPointOf(value: unknown): ForkPoint | null | undefined {
   }
 }
 
+function snapshotOf(value: unknown): StoredTurnSnapshot | null {
+  if (
+    !isRecord(value) ||
+    !isString(value.repoRoot) ||
+    value.repoRoot === '' ||
+    !isString(value.treeHash) ||
+    !/^[0-9a-f]{40}$/i.test(value.treeHash)
+  ) {
+    return null
+  }
+  return { repoRoot: value.repoRoot, treeHash: value.treeHash }
+}
+
+function turnSnapshotsOf(value: unknown): { turnSnapshots?: Record<string, StoredTurnSnapshot> } {
+  if (!isRecord(value)) return {}
+  const out: Record<string, StoredTurnSnapshot> = {}
+  for (const [key, raw] of Object.entries(value)) {
+    if (!key) continue
+    const snap = snapshotOf(raw)
+    if (snap) out[key] = snap
+  }
+  return Object.keys(out).length > 0 ? { turnSnapshots: out } : {}
+}
+
 function rewoundOf(value: unknown): { rewound?: RewoundRecord } {
   if (
     !isRecord(value) ||
@@ -1548,6 +1583,8 @@ function rewoundOf(value: unknown): { rewound?: RewoundRecord } {
   }
   const previousForkPoint = forkPointOf(value.point.previousForkPoint)
   const { carry } = carryOf(value.carry)
+  const fileMode = value.fileMode === 'keep' || value.fileMode === 'revert' ? value.fileMode : undefined
+  const fileBackup = snapshotOf(value.fileBackup)
   return {
     rewound: {
       entryId: value.entryId,
@@ -1563,6 +1600,8 @@ function rewoundOf(value: unknown): { rewound?: RewoundRecord } {
       },
       ...(carry ? { carry } : {}),
       ...lastTurnOf(value.lastTurn),
+      ...(fileMode ? { fileMode } : {}),
+      ...(fileBackup ? { fileBackup } : {}),
     },
   }
 }
@@ -1858,6 +1897,7 @@ export function parseSessionsFile(data: Record<string, unknown>): SessionsFile |
       ...lastTurnOf(item.lastTurn),
       ...cancelledLimitOf(item.cancelledLimit),
       ...rewoundOf(item.rewound),
+      ...turnSnapshotsOf(item.turnSnapshots),
       ...carriedOf(item.carried),
       ...commandToolsOf(item.commandTools),
       ...roleOf(item.role),

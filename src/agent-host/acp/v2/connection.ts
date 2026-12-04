@@ -1130,7 +1130,7 @@ export class AcpV2Connection implements AgentConnection {
         deleteSession: session?.delete != null,
         forkSession: session?.fork != null,
         forkAtMessage: canForkAtMessage,
-        ...(this.agy && canForkAtMessage ? { rewind: true } : {}),
+        rewind: true,
         ownTitles: ownTitles(init.info),
         logout: this.hasAuthMethods,
         authStatus: caps.auth?.status != null,
