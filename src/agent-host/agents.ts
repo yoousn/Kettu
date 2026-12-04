@@ -9809,7 +9809,12 @@ export class AgentManager {
     await this.detectAll()
     if (slot.h.detection?.state !== 'available' || !slot.h.detection.spec) return
     if (slot.providersRun) return slot.providersRun
-    if (!force && Date.now() < slot.providersNextReadAt) {
+    const emptyColdTtl = Math.min(this.timings.limitsMs, 5_000)
+    const nextReadAt =
+      slot.limits.size > 0 || slot.account !== null
+        ? slot.providersNextReadAt
+        : Math.min(slot.providersNextReadAt, slot.providersReadAt + emptyColdTtl)
+    if (!force && Date.now() < nextReadAt) {
       if (await this.hasStaleConfigOptions(slot.id)) await this.readOptions(slot.id)
       return
     }
