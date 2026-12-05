@@ -8,7 +8,7 @@ import { forkSession } from '@renderer/app/actions'
 import { MessageActions } from '@renderer/components/affect/message-actions'
 import { ForkIcon } from '@renderer/components/fork-icon'
 import { Spinner } from '@renderer/components/ui/spinner'
-import { fullTime, longAgo, mediumAgo } from '@renderer/lib/format'
+import { clockTime, daysBefore, fullTime, longAgo, mediumAgo, monthDayTime } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
@@ -27,20 +27,44 @@ import { TurnEndTag } from './turn-end-tag'
 import { TurnUsageTrigger } from './turn-usage'
 import { userText } from './user-text'
 
+const WEEK_MS = 7 * 24 * 60 * 60_000
+
+function exactTimeText(at: number, now: number): string {
+  if (new Date(at).getFullYear() !== new Date(now).getFullYear()) return fullTime(at)
+  return daysBefore(at, now) === 0 ? clockTime(at) : monthDayTime(at)
+}
+
+function formatMessageTime(
+  at: number,
+  now: number,
+  relative: string,
+  capitalizeLang: string | null,
+): string {
+  const exact = exactTimeText(at, now)
+  if (Math.max(0, now - at) >= WEEK_MS) return exact
+  const lead = capitalizeLang
+    ? relative.charAt(0).toLocaleUpperCase(capitalizeLang) + relative.slice(1)
+    : relative
+  return `${lead} (${exact})`
+}
+
 function Ago({ at }: { at: number }) {
   useTranslation()
   const now = useNow()
-  return <span className="tabular">{longAgo(at, now)}</span>
+  return (
+    <span className="tabular" title={fullTime(at)}>
+      {formatMessageTime(at, now, longAgo(at, now), null)}
+    </span>
+  )
 }
 
-/** When a reply came, on its own: "Just now", "12 min ago", "Oct 3". */
+/** When a reply came, showing both relative and exact clock/date time: "12 min ago (14:32)". */
 function Came({ at }: { at: number }) {
   const { i18n } = useTranslation()
   const now = useNow()
-  const text = mediumAgo(at, now)
   return (
     <span className="tabular">
-      {text.charAt(0).toLocaleUpperCase(i18n.language) + text.slice(1)}
+      {formatMessageTime(at, now, mediumAgo(at, now), i18n.language)}
     </span>
   )
 }
