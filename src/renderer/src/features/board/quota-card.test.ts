@@ -83,7 +83,14 @@ vi.mock('@renderer/stores/threads', () => ({
 
 vi.mock('@renderer/stores/agents', () => ({
   agentsOn: () => ({ byId: mockAgentsById }),
-  useAgentsStore: <T>(selector: (s: Record<string, never>) => T) => selector({}),
+  useAgentsStore: <T>(selector: (s: Record<string, never>) => T) => {
+    const first = selector({})
+    const second = selector({})
+    if (!Object.is(first, second)) {
+      throw new Error('useAgentsStore selector must return a referentially stable snapshot')
+    }
+    return first
+  },
 }))
 
 vi.mock('@renderer/stores/view', () => ({
