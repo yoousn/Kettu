@@ -227,16 +227,19 @@ function useActiveSessionQuotaTarget(sessionId: string): ActiveSessionQuotaTarge
     return { hostId: null, agentId: null }
   }, [summary, main, projectPath])
 
-  const agentInfo = useAgentsStore((s) => {
+  const agentStatus = useAgentsStore((s) =>
+    resolved.agentId ? (agentsOn(s, resolved.hostId).byId[resolved.agentId] ?? null) : null,
+  )
+
+  const agentInfo = useMemo(() => {
     if (!resolved.agentId) return { name: null, key: null }
-    const status = agentsOn(s, resolved.hostId).byId[resolved.agentId]
-    if (!status) return { name: null, key: ownKey(resolved.hostId, resolved.agentId) }
-    const acct = accountKey(status)
+    if (!agentStatus) return { name: null, key: ownKey(resolved.hostId, resolved.agentId) }
+    const acct = accountKey(agentStatus)
     return {
-      name: status.name,
+      name: agentStatus.name,
       key: acct === null ? ownKey(resolved.hostId, resolved.agentId) : accountCardKey(acct),
     }
-  })
+  }, [resolved.agentId, resolved.hostId, agentStatus])
 
   const model = useMemo(() => readActiveModel(config), [config])
 
