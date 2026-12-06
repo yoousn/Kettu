@@ -139,6 +139,7 @@ import { PromptStashControls } from './composer/prompt-stash'
 import { usePromptStash } from './composer/use-prompt-stash'
 import { useBlockedEnter } from './composer/use-blocked-enter'
 import { useSlashCommands } from './composer/use-slash-commands'
+import { normalizeExclusiveCommand } from './composer/slash'
 import { useBoxText, usePromptBox } from './composer/use-prompt-box'
 import { AgentPicker } from './new-session/agent-picker'
 import { HostMenu } from './new-session/host-menu'
@@ -839,7 +840,7 @@ function DraftComposer({
           ]
             .filter((line) => line !== null)
             .join('\n')
-        : baseText
+        : normalizeExclusiveCommand(baseText, commands)
       const surfaces = projectPath ? mentionSurfacesOf(newSessionPanel(projectPath)) : NO_SURFACES
       const content: UserContent[] = [
         ...(text.trim() ? [{ type: 'text' as const, text }] : []),

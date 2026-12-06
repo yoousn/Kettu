@@ -110,6 +110,7 @@ import { builtinCommands } from './builtin-commands'
 import { PromptBox } from './prompt-box'
 import { PromptStashControls } from './prompt-stash'
 import { usePromptStash } from './use-prompt-stash'
+import { normalizeExclusiveCommand } from './slash'
 import {
   CACHE_NOTICE_MIN_TOKENS,
   CacheDropNotice,
@@ -464,12 +465,16 @@ export function Composer({
   const queueKey = steerDefault ? secondaryKey : primaryKey
   const steerKey = steerDefault ? primaryKey : secondaryKey
   // `/btw` is Kettu's own: what follows it is asked in the side chat, beside the turn, never queued.
+  // Hide `/btw` from the slash popover while attachments are present so Row 0 highlights a real
+  // agent command instead of one that refuses attachments.
   const sideOn = session.sideChat !== undefined
   const swarm = useSwarmContext(sessionId)
   const isSwarmBoardDraft = useBoxText(box, isSwarmBoardCommand)
+  const hasSideBlockers =
+    attachments.length > 0 || artifacts.length > 0 || browserAnnotations.length > 0
   const builtin = useMemo(
-    () => builtinCommands(sideOn, t, { hasSwarm: swarm.hasSwarm }),
-    [sideOn, t, swarm.hasSwarm],
+    () => builtinCommands(sideOn && !hasSideBlockers, t, { hasSwarm: swarm.hasSwarm }),
+    [sideOn, hasSideBlockers, t, swarm.hasSwarm],
   )
   const commands = useSlashCommands(hostId, builtin, session.commands)
   // 本地拦截精确输入的 `/swarm board`：直接打开右侧 Swarm 面板并清空输入框，绝不调用 sessions.send 发给模型。
@@ -488,9 +493,15 @@ export function Composer({
   const askBeside = (): boolean => {
     if (!sideOn) return false
     const raw = box.editor.current?.text() ?? box.source.text
-    const question = sideQuestionOf(serializeComposerQuotes(raw, draftQuotes(sessionId)))
+    const expanded = serializeComposerQuotes(raw, draftQuotes(sessionId))
+    const hoistedBtw = normalizeExclusiveCommand(
+      expanded,
+      [{ name: 'btw', description: '' }],
+      [],
+    )
+    const question = sideQuestionOf(hoistedBtw)
     if (question === null) return false
-    if (attachments.length > 0 || artifacts.length > 0 || browserAnnotations.length > 0) {
+    if (hasSideBlockers) {
       setError(t('attachments.sideNoAttachments'))
       return true
     }
@@ -707,7 +718,7 @@ export function Composer({
     const sent = selection && expandedPrompt.trim() ? selection : null
     const prompt = sent ? selectionPrompt(withArtifacts, sent) : withArtifacts
     if (sent) setPaneSelection(null)
-    const text = commentsMessage(comments, prompt)
+    const text = normalizeExclusiveCommand(commentsMessage(comments, prompt), commands)
     // How the message reads in the queue: the count, then the text or else the first comment.
     const summary =
       comments.length > 0

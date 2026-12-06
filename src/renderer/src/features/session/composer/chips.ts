@@ -14,7 +14,7 @@ import type { PluginMentionRef } from '@shared/plugin-refs'
 import { findSkillTokens } from '@shared/slash'
 import type { DraftQuote } from './drafts'
 import { findQuoteTokens } from './draft-quotes'
-import { leadingCommand } from './slash'
+import { findExclusiveCommand } from './slash'
 
 /** Metadata a Bot `@handle` chip carries so the composer and thread can render its avatar and name. */
 export interface BotMentionRef {
@@ -219,8 +219,10 @@ export function findLinks(
 /** Every chip in the text, in order: the leading command, inline quotes, mentions, links, and inline skills. */
 export function findChips(text: string, context: ChipContext): Chip[] {
   const chips: Chip[] = []
-  const command = leadingCommand(text, context.commands)
-  if (command) chips.push({ kind: 'command', from: 0, to: command, name: text.slice(1, command) })
+  const command = findExclusiveCommand(text, context.commands)
+  if (command) {
+    chips.push({ kind: 'command', from: command.from, to: command.to, name: command.name })
+  }
   const taken = (from: number, to: number) => chips.some((c) => from < c.to && to > c.from)
   if (context.resolveQuote) {
     for (const quote of findQuoteTokens(text, context.resolveQuote)) {

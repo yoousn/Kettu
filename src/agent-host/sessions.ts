@@ -382,7 +382,6 @@ import {
 import type { ExitInfo } from './agent-process'
 import { agentError, type AgentManager, type AgentRuntime } from './agents'
 import { isAgyProcessLostError, mergePreservedConfig, restoreOrder } from './acp/agy-access'
-import { AGY_FORK_MIN_VERSION } from './acp/agy-fork'
 import {
   allowsBypassPermissions as allowsClaudeBypass,
   DEFAULT_EFFORT as CLAUDE_DEFAULT_EFFORT,
@@ -18524,11 +18523,11 @@ export class SessionManager {
   ): Promise<{ content: UserContent[]; fresh: CommandNeeds | null; run: CommandRun | null }> {
     const first = content[0]
     const commands = this.deps.commands
-    if (!commands || first?.type !== 'text' || !first.text.startsWith('/')) {
+    if (!commands || first?.type !== 'text' || !first.text.trimStart().startsWith('/')) {
       return { content, fresh: null, run: null }
     }
     const found = await commands.expand(
-      first.text,
+      first.text.trimStart(),
       new Set(own.filter((command) => !command.source).map((command) => command.name)),
     )
     if (!found) return { content, fresh: null, run: null }
@@ -19071,7 +19070,11 @@ export class SessionManager {
             return false
           })
       }
-      if (!injected) out = [{ type: 'text', text: `${carried.text}\n\n` }, ...wire]
+      if (!injected) {
+        out = opensWithCommand(wire)
+          ? [...wire, { type: 'text', text: `\n\n${carried.text}` }]
+          : [{ type: 'text', text: `${carried.text}\n\n` }, ...wire]
+      }
       if (live.thread.byId[carry.entryId]?.kind === 'takeover') {
         this.emit(live, [
           {
@@ -20838,50 +20841,29 @@ export class SessionManager {
       at === undefined
         ? source.record.agentId
         : writerOf(source.thread, at, this.firstAgentOf(source.record))
-    if (cut && writer !== source.record.agentId)
-      return this.forkToEarlier(source, cut.entries, writer)
-    const isAgy = harnessOf(source.record.agentId) === 'antigravity'
     const carryNoticeId = forkCarryNoticeId(source.record.carry)
-    // 若源会话本身是尚未发送首条消息的 Antigravity 历史点降级分叉（尚无后端 acpSessionId），
-    // 直接基于其保留历史再次构造降级分叉，避免对空会话 ID 发起无效的 attach/fork。
-    if (isAgy && source.record.acpSessionId === '' && carryNoticeId !== null) {
-      const runtime = await this.deps.agents.ensureReady(source.record.agentId)
-      if (!runtime.init.capabilities.forkSession) {
-        throw this.cannotForkError(source.record.agentId, runtime.init.version)
-      }
-      const kept = (cut?.entries ?? threadEntries(source.thread)).filter(
+    if (cut && writer !== source.record.agentId) {
+      const kept = carryNoticeId
+        ? cut.entries.filter((entry) => entry.id !== carryNoticeId)
+        : cut.entries
+      return this.forkWithCarry(source, kept, writer, worktree, false)
+    }
+    const runtime = await this.deps.agents.ensureReady(source.record.agentId)
+    const canNativeFork =
+      source.record.acpSessionId !== '' &&
+      runtime.init.capabilities.forkSession &&
+      (!cut || (runtime.init.capabilities.forkAtMessage && cut.point !== null))
+    if (!canNativeFork) {
+      const entries = (cut?.entries ?? threadEntries(source.thread)).filter(
         (entry) => entry.id !== carryNoticeId,
       )
-      return this.forkAntigravityCarried(source, kept, worktree)
+      return this.forkWithCarry(source, entries, source.record.agentId, worktree, true)
     }
     // Not every agent forks a session it does not have open, so a closed one attaches first.
     try {
       await this.attachClosed(source)
     } catch (error) {
       throw agentError(error)
-    }
-    const runtime = await this.deps.agents.ensureReady(source.record.agentId)
-    if (!runtime.init.capabilities.forkSession) {
-      throw this.cannotForkError(source.record.agentId, runtime.init.version)
-    }
-    if (cut && (!runtime.init.capabilities.forkAtMessage || cut.point === null)) {
-      // Antigravity CLI 当前仅原生支持末尾整会话分叉（且流式回复常省略 messageId）；
-      // 指定历史消息点或运行中上一回复分叉时优雅降级为携带截断上下文的新会话。
-      if (isAgy) {
-        const kept = carryNoticeId
-          ? cut.entries.filter((entry) => entry.id !== carryNoticeId)
-          : cut.entries
-        return this.forkAntigravityCarried(source, kept, worktree)
-      }
-      if (!runtime.init.capabilities.forkAtMessage) {
-        // Without a reply to name, the session menu's fork cannot say where a running turn starts.
-        if (entryId === undefined) throw busyError(status)
-        throw new HostError(
-          'agent_unavailable',
-          t('session.cannotForkAt', { agent: this.deps.agents.name(source.record.agentId) }),
-        )
-      }
-      throw new HostError('invalid_params', t('session.noForkPoint'))
     }
     // A closed session takes prompts while it attaches; a turn that started since then wins,
     // unless the fork ends at a reply, which that turn does not change.
@@ -21127,42 +21109,26 @@ export class SessionManager {
     return config
   }
 
-  /** 构造不支持原生分叉的错误提示；针对旧版 Antigravity CLI 明确提示所需最低版本。 */
-  private cannotForkError(agentId: AgentId, version: string | null): HostError {
-    const agent = this.deps.agents.name(agentId)
-    if (harnessOf(agentId) === 'antigravity') {
-      const message = version
-        ? t('session.cannotForkAgyVersion', {
-            agent,
-            version,
-            minVersion: AGY_FORK_MIN_VERSION,
-          })
-        : t('session.cannotForkAgyUpgrade', {
-            agent,
-            minVersion: AGY_FORK_MIN_VERSION,
-          })
-      return new HostError('agent_unavailable', message)
-    }
-    return new HostError('agent_unavailable', t('session.cannotFork', { agent }))
-  }
-
   /**
-   * Antigravity 历史消息点分叉的优雅降级实现：
-   * 保留截至指定回复的完整对话条目、附件 blob、工作树选项与模型/模式配置，
-   * 并在线程末尾标注上下文延续提示，待用户发送下一条消息时开启新会话并注入截断历史。
+   * Creates a new forked session backed by carried conversation history instead of a native
+   * `session/fork` RPC — used when switching back to an earlier agent (`sameAgent === false`) or
+   * when the current agent lacks native `forkSession` / `forkAtMessage` support.
    */
-  private async forkAntigravityCarried(
+  private async forkWithCarry(
     source: Live,
     entries: ThreadEntry[],
+    agentId: AgentId,
     worktree: 'new' | 'same',
+    sameAgent: boolean,
   ): Promise<SessionSummary> {
+    this.deps.agents.assertEnabled(agentId)
     const kept = entries.filter((entry) => entry.kind !== 'subagent')
-    const reading = Promise.all(
-      [...storedBlobs(kept)].map((hash) => this.storedBlob(source.id, hash).catch(() => null)),
-    )
-    const forkId = randomUUID()
+    const blobs = (
+      await Promise.all(
+        [...storedBlobs(kept)].map((hash) => this.storedBlob(source.id, hash).catch(() => null)),
+      )
+    ).filter((blob) => blob !== null)
     const own = await this.forkWorktree(source.record, worktree)
-    const blobs = (await reading).filter((blob) => blob !== null)
     const now = this.now()
     const sourceTitle = source.record.customTitle ?? source.thread.session.title
     const title =
@@ -21174,7 +21140,8 @@ export class SessionManager {
       ...source.record,
       ...(source.record.folders ? { folders: [...source.record.folders] } : {}),
       origin: 'user',
-      id: forkId,
+      id: randomUUID(),
+      agentId,
       acpSessionId: '',
       title,
       createdAt: now,
@@ -21198,111 +21165,16 @@ export class SessionManager {
       'sessionAlwaysAllow',
       'promptPrefixSnapshot',
       'memorySentTo',
-      'systemPromptSentTo',
       'memorySentAt',
+      'systemPromptSentTo',
       'suggestRoute',
     ] as const) {
       delete record[key]
     }
-    if (title === null) delete record.customTitle
-    else record.customTitle = title
-    const earlier = (source.record.earlier ?? [])
-      .filter((item) => ids.has(item.endedAt))
-      .map((item) => ({ ...item, acpSessionId: '' }))
-    if (earlier.length > 0) record.earlier = earlier
-    else delete record.earlier
-    this.stampConfig(record)
-    const live = this.makeLive(record, false, 'starting')
-    live.unread = false
-    live.used = true
-    live.blobs = new Map(blobs.map((blob) => [blob.hash, blob]))
-    for (const entry of kept) live.counter = Math.max(live.counter, idNumber(entry.id))
-    this.emit(
-      live,
-      kept.map((entry): Patch => ({ op: 'entry.add', entry })),
-    )
-    const noticeId = this.nextId(live)
-    this.emit(live, [
-      {
-        op: 'entry.add',
-        entry: {
-          kind: 'notice',
-          id: noticeId,
-          severity: 'info',
-          title: t('notice.forkCarried.title'),
-          description: t('notice.forkCarried.description'),
-          after: agentEntryBefore(live.thread),
-        },
-      },
-    ])
-    record.carry = { entryId: `${FORK_CARRY_PREFIX}${noticeId}`, fromTurn: 1 }
-    this.update(live, {
-      acpSessionId: '',
-      config: source.thread.session.config,
-      usage: null,
-      status: 'closed',
-    })
-    this.save(live)
-    this.persist(live)
-    this.touch(live.id)
-    if (own) this.prepareWorktree(record.projectPath, own)
-    return this.summary(live.id)
-  }
-
-  /**
-   * A fork that an earlier agent of the source takes on: no fork of its own session, which ended
-   * before the reply's turn did, but a session of its own given the conversation up to the reply.
-   */
-  private async forkToEarlier(
-    source: Live,
-    entries: ThreadEntry[],
-    agentId: AgentId,
-  ): Promise<SessionSummary> {
-    this.deps.agents.assertEnabled(agentId)
-    const kept = entries.filter((entry) => entry.kind !== 'subagent')
-    const blobs = (
-      await Promise.all(
-        [...storedBlobs(kept)].map((hash) => this.storedBlob(source.id, hash).catch(() => null)),
-      )
-    ).filter((blob) => blob !== null)
-    const now = this.now()
-    const sourceTitle = source.record.customTitle ?? source.thread.session.title
-    const title =
-      sourceTitle === null
-        ? null
-        : forkTitle(forkBase(sourceTitle), this.titlesIn(source.record.projectPath))
-    const ids = new Set(kept.map((entry) => entry.id))
-    const record: SessionRecord = {
-      ...source.record,
-      origin: 'user',
-      id: randomUUID(),
-      agentId,
-      acpSessionId: '',
-      title,
-      createdAt: now,
-      updatedAt: now,
-      lastViewedAt: now,
-      branch: null,
-    }
-    for (const key of [
-      'bot',
-      'queue',
-      'rewound',
-      'carried',
-      'pinnedAt',
-      'archivedAt',
-      'leftSubSessions',
-      'routine',
-      'task',
-      'configDir',
-      'cache',
-      'model',
-      'config',
-      'suggestRoute',
-      'interrupted',
-      'sessionAlwaysAllow',
-    ] as const) {
-      delete record[key]
+    if (!sameAgent) {
+      for (const key of ['configDir', 'cache', 'model', 'config', 'suggestRoute'] as const) {
+        delete record[key]
+      }
     }
     if (title === null) delete record.customTitle
     else record.customTitle = title
@@ -21317,36 +21189,46 @@ export class SessionManager {
     live.used = true
     live.blobs = new Map(blobs.map((blob) => [blob.hash, blob]))
     for (const entry of kept) live.counter = Math.max(live.counter, idNumber(entry.id))
-    const entryId = this.nextId(live)
-    record.carry = { entryId, fromTurn: 1 }
     this.emit(
       live,
       kept.map((entry): Patch => ({ op: 'entry.add', entry })),
     )
-    this.emit(live, [
-      {
-        op: 'entry.add',
-        entry: {
-          kind: 'takeover',
-          id: entryId,
-          agentId,
-          turns: 0,
-          omitted: 0,
-          carried: '',
-          after: agentEntryBefore(live.thread),
+    if (!sameAgent) {
+      const entryId = this.nextId(live)
+      record.carry = { entryId, fromTurn: 1 }
+      this.emit(live, [
+        {
+          op: 'entry.add',
+          entry: {
+            kind: 'takeover',
+            id: entryId,
+            agentId,
+            turns: 0,
+            omitted: 0,
+            carried: '',
+            after: agentEntryBefore(live.thread),
+          },
         },
-      },
-    ])
+      ])
+    } else if (kept.some((entry) => entry.kind === 'user' || entry.kind === 'agent')) {
+      record.carry = { entryId: RECOVERED_CARRY_ID, fromTurn: 1 }
+    } else {
+      delete record.carry
+    }
     this.update(live, {
       agentId,
       acpSessionId: '',
-      config: this.deps.options?.get(agentId)?.config ?? [],
+      config: sameAgent
+        ? source.thread.session.config
+        : (this.deps.options?.get(agentId)?.config ?? []),
+      commands: sameAgent ? source.thread.session.commands : [],
       usage: null,
       status: 'closed',
     })
     this.save(live)
     this.persist(live)
     this.touch(live.id)
+    if (own) this.prepareWorktree(record.projectPath, own)
     return this.summary(live.id)
   }
 
@@ -31931,8 +31813,8 @@ function removedWhileStarting(): HostError {
 }
 
 function opensWithCommand(wire: readonly PromptBlock[]): boolean {
-  const first = wire[0]
-  return first?.type === 'text' && first.text.startsWith('/')
+  const first = wire.find((block) => block.type === 'text')
+  return first !== undefined && first.text.trimStart().startsWith('/')
 }
 
 /** Whether the patch, applied to `thread`, completes a compaction of the agent's context. */

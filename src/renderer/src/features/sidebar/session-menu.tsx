@@ -263,9 +263,10 @@ export function SessionMenuItems({
       return usableAgents(order, byId).filter((a) => isInstalled(a) && !a.hidden && !a.disabled)
     }),
   )
-  const canFork = useAgentsStore(
-    (s) => !!agentsOn(s, hostId).byId[summary.agentId]?.capabilities?.forkSession,
-  )
+  const canFork = useAgentsStore((s) => {
+    const agent = agentsOn(s, hostId).byId[summary.agentId]
+    return Boolean(agent && !agent.disabled)
+  })
   const inFront = useInFront(summary.id)
   // A session a pane shows already, in view or folded, has no Open in split view.
   const inSplit = useViewStore((s) => !!paneWithSession(s.layout, summary.id))

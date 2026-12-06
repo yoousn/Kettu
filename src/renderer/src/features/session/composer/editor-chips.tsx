@@ -193,21 +193,20 @@ interface Drawn {
 const within = (chip: { from: number; to: number }, range: { from: number; to: number } | null) =>
   !!range && range.from <= chip.from && range.to >= chip.to && range.to > range.from
 
-/** The chips on one line; only the first line can start with an exclusive command. */
+/** The chips on one line; exclusive commands highlight on any non-code line too. */
 function chipsOfLine(line: Line, hooks: ChipHooks, inCodeFence = false): Chip[] {
   const githubRepo = inCodeFence ? null : (hooks.githubRepo ?? null)
   const githubRepos = inCodeFence ? undefined : hooks.githubRepos
-  const context: ChipContext =
-    line.number === 1
-      ? { ...hooks, githubRepo, githubRepos }
-      : {
-          commands: [],
-          ...(hooks.skills ? { skills: hooks.skills } : {}),
-          resolve: hooks.resolve,
-          ...(hooks.resolveQuote ? { resolveQuote: hooks.resolveQuote } : {}),
-          githubRepo,
-          githubRepos,
-        }
+  const context: ChipContext = inCodeFence
+    ? {
+        commands: [],
+        ...(hooks.skills ? { skills: hooks.skills } : {}),
+        resolve: hooks.resolve,
+        ...(hooks.resolveQuote ? { resolveQuote: hooks.resolveQuote } : {}),
+        githubRepo,
+        githubRepos,
+      }
+    : { ...hooks, githubRepo, githubRepos }
   const chips = findChips(line.text, context)
   if (line.from === 0) return chips
   return chips.map((chip) => ({ ...chip, from: chip.from + line.from, to: chip.to + line.from }))

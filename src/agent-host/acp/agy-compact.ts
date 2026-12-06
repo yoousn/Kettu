@@ -13,6 +13,6 @@ export function compactsAgy(version: string | null): boolean {
 
 /** Whether a prompt opens with agy's /compact, alone or followed by summarization instructions. */
 export function sentCompact(prompt: readonly PromptBlock[]): boolean {
-  const first = prompt[0]
-  return first?.type === 'text' && /^\/compact(?:\s|$)/.test(first.text)
+  const first = prompt.find((block) => block.type === 'text')
+  return first !== undefined && /^\/compact(?:\s|$)/.test(first.text.trimStart())
 }
