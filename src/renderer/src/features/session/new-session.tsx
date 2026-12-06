@@ -173,6 +173,7 @@ import { PromptBox, type SlashNote } from './composer/prompt-box'
 import { usePromptStash } from './composer/use-prompt-stash'
 import { useBlockedEnter } from './composer/use-blocked-enter'
 import { useSlashCommands } from './composer/use-slash-commands'
+import { normalizeExclusiveCommand } from './composer/slash'
 import { useBoxText, usePromptBox } from './composer/use-prompt-box'
 import {
   buildHostTargetChange,
@@ -1013,7 +1014,7 @@ function DraftComposer({
           ]
             .filter((line) => line !== null)
             .join('\n')
-        : baseText
+        : normalizeExclusiveCommand(baseText, commands)
       const surfaces = mentionSurfacesOf(sidePanel)
       const content: UserContent[] = [
         ...(text.trim() ? [{ type: 'text' as const, text }] : []),

@@ -55,6 +55,7 @@ import { useProjectsStore } from '@renderer/stores/projects'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { loadKettuCommands } from '@renderer/stores/kettu-commands'
 import { useOverlayPresence } from '@renderer/stores/overlays'
+import { useSettingsStore } from '@renderer/stores/settings-store'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import { TextDialog, type TextDialogTarget } from '../attachments/text-dialog'
 import { ArtifactPickerPopover, AttachedArtifactChips } from './artifact-picker'
@@ -119,6 +120,7 @@ import {
   applySlashChoice,
   keepsCompletedSlash,
   orderSlashMatches,
+  shouldSendOnExactSlashEnter,
   slashAt,
   slashPopoverAt,
   type CompletedSlash,
@@ -287,6 +289,7 @@ export function PromptBox({
 }) {
   const { t } = useTranslation('composer')
   const { draft, projectPath, disabled, source, attachments, update, editor, setCaret } = box
+  const sendKey = useSettingsStore((s) => s.settings.general.sendKey)
   // The `/` whose list Esc or leaving the box closed.
   const [slashDismissed, setSlashDismissed] = useState<number | null>(null)
   // The slash token just chosen from the list, kept suppressed if selection lands on its edge or
@@ -879,8 +882,11 @@ export function PromptBox({
     else if (isMentionRow(item)) choose(item)
     else if (slash) {
       const current = editor.current?.text() ?? source.text
-      const next = applySlashChoice(current, slash, item, commands)
-      const insertedStart = isSkillCommand(item) ? slash.start : 0
+      const sel = editor.current?.selection()
+      const liveCaret = sel && sel.from === sel.to ? sel.to : source.caret
+      const liveSlash = slashAt(current, liveCaret) ?? slash
+      const next = applySlashChoice(current, liveSlash, item, commands)
+      const insertedStart = isSkillCommand(item) ? liveSlash.start : 0
       setCompletedSlash({ start: insertedStart, name: item.name })
       setSlashDismissed(insertedStart)
       update(next.text, next.caret)
@@ -1035,6 +1041,41 @@ export function PromptBox({
     if (event.key === 'Enter' && !modified && mentionOpen && fileBrowseMode && rows.length === 0) {
       event.preventDefault()
       return true
+    }
+    if (
+      event.key === 'Enter' &&
+      !modified &&
+      slashOpen &&
+      slash &&
+      row &&
+      !isBotRow(row) &&
+      !isDelegateAgentRow(row) &&
+      !isProjectSessionRow(row) &&
+      !isBrowseFilesRow(row) &&
+      !isMentionRow(row) &&
+      !isBrowserTabRow(row) &&
+      !isPluginRow(row) &&
+      !isGitHubRefRow(row)
+    ) {
+      const current = editor.current?.text() ?? source.text
+      const sel = editor.current?.selection()
+      const liveCaret = sel && sel.from === sel.to ? sel.to : source.caret
+      const liveSlash = slashAt(current, liveCaret) ?? slash
+      const hasAttachments =
+        attachments.length > 0 || box.artifacts.length > 0 || box.browserAnnotations.length > 0
+      if (
+        shouldSendOnExactSlashEnter({
+          sendKey,
+          text: current,
+          slash: liveSlash,
+          command: row,
+          hasAttachments,
+        })
+      ) {
+        setSlashDismissed(liveSlash.start)
+        onKeyDown(event, { popoverOpen: false })
+        return event.defaultPrevented
+      }
     }
     if (handling === 'choose' && row && isMentionRow(row) && row.folder) {
       openFolder(row)

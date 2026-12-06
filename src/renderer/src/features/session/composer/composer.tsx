@@ -140,6 +140,7 @@ import { COMPOSER_EDITOR_SIZE } from './box-height'
 import { builtinCommands } from './builtin-commands'
 import { PromptBox } from './prompt-box'
 import { usePromptStash } from './use-prompt-stash'
+import { normalizeExclusiveCommand } from './slash'
 import {
   CACHE_NOTICE_MIN_TOKENS,
   CacheDropNotice,
@@ -567,6 +568,8 @@ export function Composer({
   const steerKey = steerDefault ? primaryKey : secondaryKey
   // `/btw` side chat only exists where SidePanelArea is mounted (not Bot chats), while Swarm
   // mounts in both SidePanelArea and BotWorkbench's Swarm drawer.
+  // Hide `/btw` from the slash popover while attachments are present so Row 0 highlights a real
+  // agent command instead of one that refuses attachments.
   const sidePanelAvailable = useViewStore(
     (s) => !isBotMain && s.main.kind !== 'bot' && !isBotBoardPanel(s, sessionId),
   )
@@ -574,9 +577,14 @@ export function Composer({
   const sideOn = sidePanelAvailable && session.sideChat !== undefined
   const swarm = useSwarmContext(sessionId)
   const isSwarmBoardDraft = useBoxText(box, isSwarmBoardCommand)
+  const hasSideBlockers =
+    attachments.length > 0 || artifacts.length > 0 || browserAnnotations.length > 0
   const builtin = useMemo(
-    () => builtinCommands(sideOn, t, { hasSwarm: swarmPaneAvailable && swarm.hasSwarm }),
-    [sideOn, t, swarmPaneAvailable, swarm.hasSwarm],
+    () =>
+      builtinCommands(sideOn && !hasSideBlockers, t, {
+        hasSwarm: swarmPaneAvailable && swarm.hasSwarm,
+      }),
+    [sideOn, hasSideBlockers, t, swarmPaneAvailable, swarm.hasSwarm],
   )
   const commands = useSlashCommands(hostId, builtin, session.commands)
   // Intercept `/swarm board` locally to open the Swarm pane without sending it to the model.
@@ -596,9 +604,15 @@ export function Composer({
   const askBeside = (): boolean => {
     if (!sideOn) return false
     const raw = box.editor.current?.text() ?? box.source.text
-    const question = sideQuestionOf(serializeComposerQuotes(raw, draftQuotes(sessionId)))
+    const expanded = serializeComposerQuotes(raw, draftQuotes(sessionId))
+    const hoistedBtw = normalizeExclusiveCommand(
+      expanded,
+      [{ name: 'btw', description: '' }],
+      [],
+    )
+    const question = sideQuestionOf(hoistedBtw)
     if (question === null) return false
-    if (attachments.length > 0 || artifacts.length > 0 || browserAnnotations.length > 0) {
+    if (hasSideBlockers) {
       setError(t('attachments.sideNoAttachments'))
       return true
     }
@@ -950,7 +964,7 @@ export function Composer({
     const sent = selection && expandedPrompt.trim() ? selection : null
     const prompt = sent ? selectionPrompt(withArtifacts, sent) : withArtifacts
     if (sent) setPaneSelection(null)
-    const text = commentsMessage(comments, prompt)
+    const text = normalizeExclusiveCommand(commentsMessage(comments, prompt), commands)
     // How the message reads in the queue: the count, then the text or else the first comment.
     const summary =
       comments.length > 0

@@ -20,6 +20,14 @@ export function orderSlashMatches(
   return [...prioritizeSlashCommands(starts), ...contains]
 }
 
+const TOKEN_END = /[\s.,;:!?)\]}>'"。，；：！？）、]/
+
+function endsExclusiveCommand(text: string, pos: number): boolean {
+  if (pos >= text.length) return true
+  const ch = text[pos]!
+  return TOKEN_END.test(ch) || ch.charCodeAt(0) > 0x7f
+}
+
 /**
  * The length of the command the text starts with: `/` and one of the names exactly, case included,
  * since the agent receives the text as typed, then a space, a line break or nothing. 0 for none.
@@ -27,6 +35,163 @@ export function orderSlashMatches(
 export function leadingCommand(text: string, names: readonly string[]): number {
   const match = /^\/(\S+)(?=[ \n]|$)/.exec(text)
   return match && names.includes(match[1]) ? match[0].length : 0
+}
+
+export interface ExclusiveCommandToken {
+  from: number
+  to: number
+  name: string
+}
+
+/**
+ * Finds an exclusive slash command in `text` — preferring a leading command (even after leading
+ * whitespace), otherwise the last standalone `/name` token outside fenced or inline code blocks.
+ * Never matches inside URLs or paths (`https://.../plan`, `src/plan`).
+ */
+export function findExclusiveCommand(
+  text: string,
+  names: readonly string[],
+): ExclusiveCommandToken | null {
+  if (names.length === 0 || !text.includes('/')) return null
+  const ordered = [...new Set(names.filter(Boolean))].sort((a, b) => b.length - a.length)
+  if (ordered.length === 0) return null
+
+  const trimmedStart = text.length - text.trimStart().length
+  if (text[trimmedStart] === '/') {
+    const led = leadingCommand(text.slice(trimmedStart), ordered)
+    if (led > 0) {
+      return {
+        from: trimmedStart,
+        to: trimmedStart + led,
+        name: text.slice(trimmedStart + 1, trimmedStart + led),
+      }
+    }
+  }
+
+  let found: ExclusiveCommandToken | null = null
+  let inFence: '```' | '~~~' | null = null
+  let inlineTicks = 0
+  let i = 0
+  while (i < text.length) {
+    // Track fenced code blocks at line starts.
+    if (i === 0 || text[i - 1] === '\n') {
+      let lineStart = i
+      while (lineStart < text.length && (text[lineStart] === ' ' || text[lineStart] === '\t')) {
+        lineStart++
+      }
+      const fence = text.startsWith('```', lineStart)
+        ? '```'
+        : text.startsWith('~~~', lineStart)
+          ? '~~~'
+          : null
+      if (fence) {
+        if (inFence === null) {
+          inFence = fence
+          inlineTicks = 0
+        } else if (inFence === fence) {
+          inFence = null
+        }
+        const nl = text.indexOf('\n', lineStart)
+        i = nl < 0 ? text.length : nl + 1
+        continue
+      }
+    }
+    if (inFence !== null) {
+      const nl = text.indexOf('\n', i)
+      i = nl < 0 ? text.length : nl + 1
+      continue
+    }
+    if (text[i] === '`') {
+      let ticks = 1
+      while (i + ticks < text.length && text[i + ticks] === '`') ticks++
+      if (inlineTicks === 0) inlineTicks = ticks
+      else if (inlineTicks === ticks) inlineTicks = 0
+      i += ticks
+      continue
+    }
+    if (inlineTicks > 0) {
+      i++
+      continue
+    }
+    if (text[i] === '/' && startsWord(text, i)) {
+      let matched: string | null = null
+      for (const name of ordered) {
+        const end = i + 1 + name.length
+        if (text.startsWith(name, i + 1) && endsExclusiveCommand(text, end)) {
+          matched = name
+          break
+        }
+      }
+      if (matched) {
+        const to = i + 1 + matched.length
+        found = { from: i, to, name: matched }
+        i = to
+        continue
+      }
+    }
+    i++
+  }
+  return found
+}
+
+/**
+ * Normalizes a prompt before sending so any recognized exclusive slash command (even typed after
+ * text, images, quotes, or reply comments) sits strictly at index 0 where agents execute it.
+ */
+export function normalizeExclusiveCommand(
+  text: string,
+  commands: readonly SlashCommand[],
+  exclude: readonly string[] = ['btw'],
+): string {
+  const excluded = new Set(exclude)
+  const names = commands
+    .filter((command) => !isSkillCommand(command) && !excluded.has(command.name))
+    .map((command) => command.name)
+  const token = findExclusiveCommand(text, names)
+  if (!token) return text
+  if (token.from === 0) return text
+  if (text.slice(0, token.from).trim() === '') {
+    return text.slice(token.from).trimEnd()
+  }
+  const before = text.slice(0, token.from)
+  const after = text.slice(token.to)
+  let joined: string
+  if (/[ \t]$/.test(before) && /^[ \t]+/.test(after)) {
+    joined = before + after.replace(/^[ \t]+/, '')
+  } else if (before.endsWith('\n') && /^[ \t]*\n/.test(after)) {
+    joined = before + after.replace(/^[ \t]*\n/, '')
+  } else if (before.endsWith('\n') && /^[ \t]+/.test(after)) {
+    joined = before + after.replace(/^[ \t]+/, '')
+  } else {
+    joined = before + after
+  }
+  const rest = joined.replace(/^[ \t]+|[ \t]+$/g, '').replace(/^\n+|\n+$/g, '')
+  if (!rest) return `/${token.name}`
+  if (rest.startsWith('>')) return `/${token.name}\n\n${rest}`
+  return `/${token.name} ${rest}`
+}
+
+/**
+ * Whether pressing unmodified Enter while the slash popover is open on an exact exclusive command
+ * should send immediately instead of being swallowed by autocomplete: true when `sendKey` is
+ * `'enter'`, the highlighted row matches `slash.query` verbatim, and the composer already holds
+ * text/attachments or the command is standalone (`/compact`).
+ */
+export function shouldSendOnExactSlashEnter(params: {
+  sendKey: 'enter' | 'mod-enter'
+  text: string
+  slash: Slash
+  command: SlashCommand
+  hasAttachments: boolean
+}): boolean {
+  if (params.sendKey !== 'enter') return false
+  if (isSkillCommand(params.command)) return false
+  if (params.command.name !== params.slash.query) return false
+  if (params.command.name === 'compact') return true
+  if (params.hasAttachments) return true
+  const end = params.slash.start + 1 + params.slash.query.length
+  const outside = (params.text.slice(0, params.slash.start) + params.text.slice(end)).trim()
+  return outside.length > 0
 }
 
 export interface Slash {
@@ -93,7 +258,7 @@ export function slashPopoverAt(
   const end = found.start + 1 + found.query.length
   if (caret === end && end < text.length && /\s/.test(text[end]!)) {
     const exact = commands.find((command) => command.name === found.query)
-    if (exact && (isSkillCommand(exact) || found.start === 0)) return null
+    if (exact) return null
   }
   return found
 }
@@ -181,16 +346,23 @@ export function activeSlashItems(
       exclusive.push(command)
     }
   }
-  const led = leadingCommand(
+  const exclusiveToken = findExclusiveCommand(
     text,
     exclusive.map((c) => c.name),
   )
-  const command = led ? (exclusive.find((c) => c.name === text.slice(1, led)) ?? null) : null
+  const command = exclusiveToken
+    ? (exclusive.find((c) => c.name === exclusiveToken.name) ?? null)
+    : null
   const skills: SlashCommand[] = []
   if (skillByName.size > 0) {
     const seen = new Set<string>()
     for (const token of findSkillTokens(text, [...skillByName.keys()])) {
-      if (token.from < led || seen.has(token.name)) continue
+      if (
+        (exclusiveToken && token.from < exclusiveToken.to && token.to > exclusiveToken.from) ||
+        seen.has(token.name)
+      ) {
+        continue
+      }
       seen.add(token.name)
       const entry = skillByName.get(token.name)
       if (entry) skills.push(entry)
