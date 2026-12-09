@@ -1,5 +1,6 @@
 import { ALREADY_ANSWERED } from '@shared/agent-host'
 import {
+  entryMessageId,
   isDiffContentItem,
   toolContentItems,
   type DiffContentItem,

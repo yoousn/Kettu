@@ -32,6 +32,7 @@ export function PlanLimitCard({
     disabled: !sortHint,
     transition: prefersReducedMotion() ? null : undefined,
   })
+  const hostName = useHostName()
   // With every host shown, which of them the account is on.
   const hosts = useWindowHost().kind === 'all' ? card.hostIds.map(hostName).join(' · ') : null
   const rawPlan = card.account?.label ? joinPlanTier(card.account.label, card.account.tier) : null

@@ -2401,7 +2401,7 @@ it('rewinds image-only and text-plus-image prompts in a forked Claude Code sessi
   expect(userTextsOf(window.entries(forked.id))).toEqual(['one', 'image replaced'])
 })
 
-it('clears bad Claude rewind state and lets subsequent messages succeed when jsonl truly drops the target prompt', async () => {
+it('falls back to fresh session with handover and lets subsequent messages succeed when Claude jsonl drops the target prompt', async () => {
   const claude = await scriptedClaude()
   const host = await startTestHost({
     fakeAs: ['claude-code'],
@@ -2428,7 +2428,7 @@ it('clears bad Claude rewind state and lets subsequent messages succeed when jso
   await send('one')
   await send('two')
 
-  // 模拟底层 jsonl 确实丢失了第二轮记录（仅剩第一轮），强制触发真实 RewindPointMissingError。
+  // 模拟底层 jsonl 确实丢失了第二轮记录（仅剩第一轮），触发 RewindPointMissingError 后无损降级为新会话 + 上下文交接。
   const acpId = window.thread(id).session.acpSessionId!
   const records = claude.transcripts.get(acpId)!
   claude.transcripts.set(acpId, records.slice(0, 2))
@@ -2438,21 +2438,12 @@ it('clears bad Claude rewind state and lets subsequent messages succeed when jso
   await window.request('sessions.rewind', { sessionId: id, entryId: two.id, draft: [] })
   await window.until(() => window.thread(id).session.rewound?.turns === 1)
 
-  await window.request('sessions.queue', {
-    sessionId: id,
-    content: [{ type: 'text', text: 'two edited' }],
-  })
-  await window.untilEntry(id, (entry) => entry.kind === 'notice' && entry.severity === 'error')
-  const errorNotice = window.entries(id).find((entry) => entry.kind === 'notice')
-  expect(errorNotice).toMatchObject({
-    description: expect.stringMatching(/no longer has this message.*Restored the earlier turns/i),
-  })
-  // 坏回退挂起态已被清除且原对话已恢复，不再卡死会话。
+  await send('two edited')
   expect(window.thread(id).session.rewound).toBeNull()
-  expect(said(window.entries(id))).toContain('two')
+  expect(said(window.entries(id))).toEqual(['one', 'two edited'])
 
   // 后续继续发送新消息可以直接成功，不会再反复触发 rewind.noPoint。
   await send('three continues')
-  expect(said(window.entries(id))).toContain('three continues')
-  expect(window.entries(id).filter((entry) => entry.kind === 'notice')).toHaveLength(1)
+  expect(said(window.entries(id))).toEqual(['one', 'two edited', 'three continues'])
+  expect(window.entries(id).filter((entry) => entry.kind === 'notice')).toHaveLength(0)
 })
