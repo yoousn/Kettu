@@ -1149,7 +1149,7 @@ describe('Google Antigravity account cache refresh (#3493)', () => {
     })
   })
 
-  it('uses agy usage --json on agy 1.5.22+ while still deferring non-forced reads when sessions are busy (#3903)', async () => {
+  it('uses agy usage --json on agy 1.5.22+ inside isolated probe HOME even while sessions are busy (#3903)', async () => {
     const setup = await setupAntigravityHarness({
       initial: {
         email: 'same@example.com',
@@ -1159,23 +1159,15 @@ describe('Google Antigravity account cache refresh (#3493)', () => {
       cliVersion: '1.5.23',
       writeLogOnUsage: true,
     })
-    let busy = 1
     setup.agents.hooks = {
       ...setup.agents.hooks,
-      busySessions: () => busy,
+      busySessions: () => 2,
     }
 
-    // Non-forced refresh must still defer while busy because `agy usage --json` starts the embedded
-    // language server and triggers startup conversation recovery (antigravity-cli#1884).
+    // Because default account runs `agy usage --json` in a conversation-free probe HOME, it
+    // refreshes immediately even while sessions are busy without interfering with active turns.
     await setup.agents.refreshLimits('antigravity')
-    expect(setup.runProgram).not.toHaveBeenCalled()
-
-    // Once idle, flushing the deferred read invokes `agy usage --json`.
-    busy = 0
-    setup.agents.sessionActivityChanged('antigravity')
-    await vi.waitFor(() => {
-      expect(setup.runProgram).toHaveBeenCalledTimes(1)
-    })
+    expect(setup.runProgram).toHaveBeenCalledTimes(1)
     expect(setup.runProgram.mock.calls[0]?.[0].args).toEqual(['usage', '--json'])
     expect(setup.agents.status('antigravity').limits[0]?.usedPercent).toBe(30)
   })

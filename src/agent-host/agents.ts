@@ -6012,6 +6012,7 @@ export class AgentManager {
       this.deferAntigravityLimits(slot)
       return
     }
+    const { home: sourceHome } = this.antigravityHome(slot)
     const now = Date.now()
     let usage: VendorUsage
     try {
@@ -6026,6 +6027,8 @@ export class AgentManager {
           timeoutMs: 30_000,
           version,
           isolatedTokenHome: ownHome,
+          defaultProbeHome: ownHome ? null : this.defaultAntigravityProbeHome(),
+          defaultSourceHome: ownHome ? null : sourceHome,
           ...(this.deps.runProgram ? { run: this.deps.runProgram } : {}),
         },
         now,
@@ -6177,18 +6180,18 @@ export class AgentManager {
     return false
   }
 
+  private defaultAntigravityProbeHome(): string {
+    const p = this.deps.platform === 'win32' ? path.win32 : path.posix
+    return p.join(this.deps.reportsDir, 'agy-default-usage-probe')
+  }
+
   /**
-   * 判断当前槽位读取 `agy usage --json` 是否需要因活跃会话而延后：
-   * - 独立文件 Token 账号运行在不含 conversations 的专用探针目录内，不会触发上游 #1884，但自身高并发（>=3 个忙碌会话）时同样延后以避免子进程争抢 CPU/IO；
-   * - 默认账号走系统钥匙串，仍共用用户主目录，因此活跃会话运行期间延后并在空闲时立刻补刷。
+   * 默认账号与独立账号现均在不含 `conversations/` 的隔离探针 HOME 内执行 `agy usage --json`，
+   * 彻底规避上游 `antigravity-cli#1884` 恢复冲突；同时受 `limitsRun` 去重与 `limitsMs` 冷却约束，
+   * 不再因为有活跃会话或后台任务挂起而无限延后配额刷新。
    */
-  private antigravityUsageBusy(slot: Slot): boolean {
-    if (slot.def.id !== 'antigravity') return false
-    if (this.ownHome(slot)) {
-      const busyOf = this.hooks.busySessions ?? this.hooks.liveSessions
-      return busyOf(slot.id) >= 3
-    }
-    return this.antigravityBusy(slot)
+  private antigravityUsageBusy(_slot: Slot): boolean {
+    return false
   }
 
   /** 判断该 Antigravity 槽位是否已满足后台静默读取配额的条件（不弹窗、不拉起常驻进程）。 */
@@ -6281,7 +6284,11 @@ export class AgentManager {
   private async captureAgyIdentityKey(slot: Slot): Promise<string | null> {
     if (slot.def.id !== 'antigravity' || this.ownHome(slot)) return null
     const { home } = this.antigravityHome(slot)
-    const observed = await readDefaultAgyObservedIdentity(home, this.deps.platform).catch(() => ({
+    const observed = await readDefaultAgyObservedIdentity(
+      home,
+      this.deps.platform,
+      this.defaultAntigravityProbeHome(),
+    ).catch(() => ({
       email: null,
       usesFileStorage: null,
       sourceKey: null,
@@ -6459,7 +6466,11 @@ export class AgentManager {
       // Default Antigravity agent: read-only local log/file lookup so external `agy` switches
       // refresh cached identity without triggering OS keychain prompts or overriding live
       // `auth/status` identity.
-      const observed = await readDefaultAgyObservedIdentity(home, this.deps.platform).catch(() => ({
+      const observed = await readDefaultAgyObservedIdentity(
+        home,
+        this.deps.platform,
+        this.defaultAntigravityProbeHome(),
+      ).catch(() => ({
         email: null,
         usesFileStorage: null,
         sourceKey: null,

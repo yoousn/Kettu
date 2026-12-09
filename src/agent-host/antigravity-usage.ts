@@ -77,6 +77,14 @@ export interface AntigravityUsageDeps {
    * `agy usage --json`，避免与活跃会话争抢目录触发上游 antigravity-cli#1884。
    */
   isolatedTokenHome?: string | null
+  /**
+   * 默认账号专用的无 `conversations/` 隔离探针 HOME 目录（放在 Kettu 数据目录下）。
+   * 传入后，默认账号即使有活跃会话或后台任务也能在不触碰真实 `conversations/` 的前提下
+   * 通过系统钥匙串（或默认目录中的本地 Token 文件）实时读取最新配额。
+   */
+  defaultProbeHome?: string | null
+  /** 默认账号真实 HOME 目录，用于同步 `auth-state.json` 及可选本地 Token 文件到探针目录。 */
+  defaultSourceHome?: string | null
   /** Runs the program; tests pass their own stub. */
   run?: (options: ProgramOptions) => Promise<ProgramRun>
   /** Checks whether a candidate executable exists on disk; tests pass their own stub. */
@@ -299,11 +307,35 @@ async function runUsageInvocation(
   }
 }
 
+const MAX_PROBE_LOG_FILES = 6
+
+/** 清理探针目录中过旧的 `cli-*.log` 文件，避免高频刷新导致日志文件无限增长。 */
+async function pruneProbeLogs(probeCliDir: string, platform: Platform): Promise<void> {
+  const p = platform === 'win32' ? path.win32 : path.posix
+  const logDir = p.join(probeCliDir, 'log')
+  const entries = await readdir(logDir).catch(() => [])
+  const logs = entries.filter((name) => name.endsWith('.log'))
+  if (logs.length <= MAX_PROBE_LOG_FILES) return
+  const withTime = await Promise.all(
+    logs.map(async (name) => {
+      const full = p.join(logDir, name)
+      const info = await stat(full).catch(() => null)
+      return { full, mtimeMs: info?.mtimeMs ?? 0 }
+    }),
+  )
+  withTime.sort((a, b) => b.mtimeMs - a.mtimeMs)
+  await Promise.all(
+    withTime
+      .slice(MAX_PROBE_LOG_FILES)
+      .map((item) => rm(item.full, { force: true }).catch(() => {})),
+  )
+}
+
 /**
- * 为独立文件 Token 账号准备不含 `conversations/` 的隔离探针 HOME 目录：
- * - 执行前同步当前 OAuth Token 文件与认证状态，确保不触碰活跃会话目录；
- * - 执行结束后若 `agy` 刷新了 OAuth Token 且原账号未被切换，则原子回写原文件；
- * - 无论成功或失败均立刻清理临时 Token 副本，避免长期留存多余凭证文件。
+ * 为 Antigravity 账号准备不含 `conversations/` 的隔离探针 HOME 目录：
+ * - 独立文件 Token 账号：要求源目录存在本地 OAuth Token 文件，拷贝到探针目录并在刷新后原子回写；
+ * - 默认账号（`defaultProbeHome`）：兼容系统钥匙串与默认目录本地 Token 文件，不触碰真实会话目录，
+ *   彻底规避上游 antigravity-cli#1884 启动恢复冲突，使活跃/后台会话期间也可实时刷新配额。
  */
 async function withIsolatedProbeHome<T>(
   deps: AntigravityUsageDeps,
@@ -311,46 +343,63 @@ async function withIsolatedProbeHome<T>(
   runWithEnv: (env: Env) => Promise<T>,
 ): Promise<T> {
   const ownHome = deps.isolatedTokenHome
-  if (!ownHome) return runWithEnv(baseEnv)
+  const defaultProbeHome = ownHome ? null : (deps.defaultProbeHome ?? null)
+  if (!ownHome && !defaultProbeHome) return runWithEnv(baseEnv)
 
-  const p = deps.platform === 'win32' ? path.win32 : path.posix
-  const sourceTokenPath = antigravityTokenFile(ownHome, deps.platform)
-  let originalToken: string
-  try {
-    originalToken = await readFile(sourceTokenPath, 'utf8')
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException | null)?.code
-    if (code === 'ENOENT' || code === 'ENOTDIR') {
-      throw new AgentRequestError(
-        'auth_required',
-        t('agent.antigravitySignedOut', { agent: deps.name }),
-        null,
-        { antigravityAuth: 'confirmed' },
+  const sourceHome =
+    ownHome ??
+    deps.defaultSourceHome ??
+    getEnv(baseEnv, deps.platform === 'win32' ? 'USERPROFILE' : 'HOME', deps.platform) ??
+    null
+  const sourceTokenPath = sourceHome ? antigravityTokenFile(sourceHome, deps.platform) : null
+  let originalToken: string | null = null
+  if (ownHome && sourceTokenPath) {
+    try {
+      originalToken = await readFile(sourceTokenPath, 'utf8')
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | null)?.code
+      if (code === 'ENOENT' || code === 'ENOTDIR') {
+        throw new AgentRequestError(
+          'auth_required',
+          t('agent.antigravitySignedOut', { agent: deps.name }),
+          null,
+          { antigravityAuth: 'confirmed' },
+        )
+      }
+      throw new Error(
+        t('agent.antigravityLimitsFailed', {
+          agent: deps.name,
+          error: error instanceof Error ? error.message : String(error),
+        }),
+        { cause: error },
       )
     }
-    throw new Error(
-      t('agent.antigravityLimitsFailed', {
-        agent: deps.name,
-        error: error instanceof Error ? error.message : String(error),
-      }),
-      { cause: error },
-    )
+  } else if (sourceTokenPath) {
+    // 默认账号在 Windows/macOS 多走系统钥匙串（本地 Token 文件不存在属正常）；若存在本地 Token 文件则一并同步。
+    originalToken = await readFile(sourceTokenPath, 'utf8').catch(() => null)
   }
 
-  const probeHome = antigravityUsageProbeHome(ownHome, deps.platform)
-  const probeCliDir = p.join(probeHome, '.gemini', 'antigravity-cli')
+  const probeHome = ownHome
+    ? antigravityUsageProbeHome(ownHome, deps.platform)
+    : defaultProbeHome!
+  const probeCliDir = path.join(probeHome, '.gemini', 'antigravity-cli')
   const probeTokenPath = antigravityTokenFile(probeHome, deps.platform)
-  const sourceAuthState = antigravityAuthStateFile(ownHome)
+  const sourceAuthState = sourceHome ? antigravityAuthStateFile(sourceHome) : null
   const probeAuthState = antigravityAuthStateFile(probeHome)
 
+  await mkdir(path.dirname(probeTokenPath), { recursive: true, mode: 0o700 })
   await mkdir(probeCliDir, { recursive: true, mode: 0o700 })
   // 清理任何意外残留的 conversations 目录，彻底杜绝上游启动恢复逻辑干扰在线会话。
-  await rm(p.join(probeCliDir, 'conversations'), { recursive: true, force: true }).catch(() => {})
-  await writeFile(probeTokenPath, originalToken, { encoding: 'utf8', mode: 0o600 })
+  await rm(path.join(probeCliDir, 'conversations'), { recursive: true, force: true }).catch(() => {})
+  if (originalToken !== null) {
+    await writeFile(probeTokenPath, originalToken, { encoding: 'utf8', mode: 0o600 })
+  } else {
+    await rm(probeTokenPath, { force: true }).catch(() => {})
+  }
 
-  const authStateText = await readFile(sourceAuthState, 'utf8').catch(() => null)
+  const authStateText = sourceAuthState ? await readFile(sourceAuthState, 'utf8').catch(() => null) : null
   if (authStateText !== null) {
-    await mkdir(p.dirname(probeAuthState), { recursive: true, mode: 0o700 })
+    await mkdir(path.dirname(probeAuthState), { recursive: true, mode: 0o700 })
     await writeFile(probeAuthState, authStateText, { encoding: 'utf8', mode: 0o600 })
   } else {
     await rm(probeAuthState, { force: true }).catch(() => {})
@@ -362,12 +411,19 @@ async function withIsolatedProbeHome<T>(
   } finally {
     const updatedToken = await readFile(probeTokenPath, 'utf8').catch(() => null)
     await rm(probeTokenPath, { force: true }).catch(() => {})
-    if (updatedToken !== null && updatedToken !== originalToken) {
+    if (
+      originalToken !== null &&
+      sourceHome &&
+      sourceTokenPath &&
+      updatedToken !== null &&
+      updatedToken !== originalToken
+    ) {
       const currentSource = await readFile(sourceTokenPath, 'utf8').catch(() => null)
       if (currentSource === originalToken) {
-        await writeAgyTokenFile(ownHome, updatedToken, deps.platform).catch(() => {})
+        await writeAgyTokenFile(sourceHome, updatedToken, deps.platform).catch(() => {})
       }
     }
+    await pruneProbeLogs(probeCliDir, deps.platform).catch(() => {})
   }
 }
 

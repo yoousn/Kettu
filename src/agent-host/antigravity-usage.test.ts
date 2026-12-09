@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
@@ -472,6 +472,64 @@ describe('reading Google Antigravity plan limits with agy usage', () => {
       await expect(stat(probeToken)).rejects.toThrow()
     } finally {
       await rm(ownHome, { recursive: true, force: true })
+    }
+  })
+
+  it('runs default Antigravity accounts in a conversation-free defaultProbeHome without requiring a token file and prunes excess probe logs', async () => {
+    const tmpRoot = await mkdtemp(path.join(os.tmpdir(), 'kettu-agy-default-probe-'))
+    const sourceHome = path.join(tmpRoot, 'user-home')
+    const probeHome = path.join(tmpRoot, 'reports', 'agy-default-usage-probe')
+    const platform = process.platform === 'win32' ? 'win32' : process.platform
+    const staleConvDir = path.join(probeHome, '.gemini', 'antigravity-cli', 'conversations')
+    const probeLogDir = path.join(probeHome, '.gemini', 'antigravity-cli', 'log')
+    const probeToken = antigravityTokenFile(probeHome, platform)
+    try {
+      await mkdir(path.join(sourceHome, '.gemini', 'antigravity-cli', 'cache'), { recursive: true })
+      await writeFile(
+        path.join(sourceHome, '.gemini', 'antigravity-cli', 'cache', 'acp-auth-state.json'),
+        JSON.stringify({ methodId: 'oauth-personal' }),
+        'utf8',
+      )
+      await mkdir(staleConvDir, { recursive: true })
+      await writeFile(path.join(staleConvDir, 'stale.pb'), 'stale', 'utf8')
+      await mkdir(probeLogDir, { recursive: true })
+      for (let i = 0; i < 8; i++) {
+        await writeFile(path.join(probeLogDir, `cli-20261209_00000${i}.log`), `log-${i}\n`, 'utf8')
+      }
+
+      const asked: ProgramOptions[] = []
+      let convExistsDuringRun = true
+      let probeTokenExistsDuringRun = true
+      await readAntigravityUsage(
+        deps(
+          async (options) => {
+            asked.push(options)
+            convExistsDuringRun = await stat(staleConvDir)
+              .then(() => true)
+              .catch(() => false)
+            probeTokenExistsDuringRun = await stat(probeToken)
+              .then(() => true)
+              .catch(() => false)
+            return finished(JSON.stringify(usageReply))
+          },
+          {
+            platform,
+            version: '1.5.26',
+            defaultProbeHome: probeHome,
+            defaultSourceHome: sourceHome,
+          },
+        ),
+        NOW,
+      )
+
+      expect(asked).toHaveLength(1)
+      expect(platform === 'win32' ? asked[0]!.env.USERPROFILE : asked[0]!.env.HOME).toBe(probeHome)
+      expect(convExistsDuringRun).toBe(false)
+      expect(probeTokenExistsDuringRun).toBe(false)
+      const remainingLogs = (await readdir(probeLogDir)).filter((name) => name.endsWith('.log'))
+      expect(remainingLogs.length).toBeLessThanOrEqual(6)
+    } finally {
+      await rm(tmpRoot, { recursive: true, force: true })
     }
   })
 

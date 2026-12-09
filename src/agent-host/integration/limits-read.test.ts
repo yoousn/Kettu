@@ -467,7 +467,10 @@ describe('Google Antigravity plan limits', () => {
     expect(defaultCall.args).toEqual(['-p', '/usage', '--output-format', 'json'])
     expect(defaultCall.env.AGY_CLI_DISABLE_AUTO_UPDATE).toBe('true')
     expect(defaultCall.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE).toBeUndefined()
-    expect(defaultCall.env.HOME).toBe(root)
+    const expectedDefaultProbe = path.join(root, 'reports', 'agy-default-usage-probe')
+    expect(process.platform === 'win32' ? defaultCall.env.USERPROFILE : defaultCall.env.HOME).toBe(
+      expectedDefaultProbe,
+    )
 
     const workCall = runProgram.mock.calls[1]![0]
     expect(workCall.args).toEqual(['-p', '/usage', '--output-format', 'json'])
@@ -840,6 +843,7 @@ describe('Google Antigravity plan limits', () => {
     return {
       connection,
       targets,
+      hasPendingPrompt: () => resolvePrompt !== null,
       finishPrompt: () => {
         const done = resolvePrompt
         resolvePrompt = null
@@ -856,9 +860,9 @@ describe('Google Antigravity plan limits', () => {
     }
   }
 
-  it('defers background agy -p /usage polling while busy, preserves readings, and flushes once idle', async () => {
+  it('polls default Antigravity in its isolated conversation-free probe HOME even while sessions are busy', async () => {
     const stub = makeStubConnection()
-    const { agents, runProgram } = await makeAntigravityManager({
+    const { agents, runProgram, root } = await makeAntigravityManager({
       writeDefaultAuthState: true,
       timings: { limitsMs: 10, limitsBackgroundMs: 35 },
       drivers: { acp: { kind: 'process', connect: () => stub.connection } },
@@ -866,11 +870,11 @@ describe('Google Antigravity plan limits', () => {
     })
     managers.push(agents)
 
-    let busy = 1
+    let busy = 3
     agents.hooks = {
       ...agents.hooks,
-      liveSessions: (id) => (id === 'antigravity' ? 1 : 0),
-      activeSessions: (id) => (id === 'antigravity' ? 1 : 0),
+      liveSessions: (id) => (id === 'antigravity' ? 3 : 0),
+      activeSessions: (id) => (id === 'antigravity' ? 3 : 0),
       busySessions: (id) => (id === 'antigravity' ? busy : 0),
     }
 
@@ -896,30 +900,28 @@ describe('Google Antigravity plan limits', () => {
     await agents.ensureReady('antigravity')
     agents.startLimitReads()
 
-    // Wait across multiple background intervals while the session stays busy.
-    await new Promise((resolve) => setTimeout(resolve, 120))
-    expect(runProgram).not.toHaveBeenCalled()
-    expect(agents.status('antigravity').limits).toEqual([existingLimit])
-    expect(agents.status('antigravity').limitsError).toBeUndefined()
-
-    // Once all sessions become idle, the deferred refresh flushes automatically.
-    busy = 0
-    agents.sessionActivityChanged('antigravity')
-    // 需等待 runProgram 返回后的身份同步与配额写入完成，避免高负载下抢在回写前断言旧状态。
+    // Background polling runs immediately in the conversation-free probe HOME even with 3 busy sessions.
     await waitFor(
       () => runProgram.mock.calls.length >= 1 && agents.status('antigravity').limits.length === 2,
     )
+    const expectedDefaultProbe = path.join(root, 'reports', 'agy-default-usage-probe')
     expect(runProgram.mock.calls[0]![0].args).toEqual(['-p', '/usage', '--output-format', 'json'])
+    expect(
+      process.platform === 'win32'
+        ? runProgram.mock.calls[0]![0].env.USERPROFILE
+        : runProgram.mock.calls[0]![0].env.HOME,
+    ).toBe(expectedDefaultProbe)
     expect(agents.status('antigravity').limits.map((l) => l.window)).toEqual([
       'five_hour_gemini_models',
       'seven_day_claude_and_gpt_models',
     ])
+    busy = 0
   })
 
-  it('keeps polling idle isolated accounts without cross-blocking when another account is busy', async () => {
+  it('polls both default and isolated accounts in separate probe HOMEs without cross-blocking when busy', async () => {
     const defaultStub = makeStubConnection()
     const workStub = makeStubConnection()
-    const { agents, runProgram, workFolder } = await makeAntigravityManager({
+    const { agents, runProgram, workFolder, root } = await makeAntigravityManager({
       writeDefaultAuthState: true,
       writeWorkToken: true,
       timings: { limitsMs: 10, limitsBackgroundMs: 35 },
@@ -934,43 +936,31 @@ describe('Google Antigravity plan limits', () => {
     })
     managers.push(agents)
 
-    let defaultBusy = 1
     agents.hooks = {
       ...agents.hooks,
       liveSessions: () => 1,
       activeSessions: () => 1,
-      busySessions: (id) => (id === 'antigravity' ? defaultBusy : 0),
+      busySessions: (id) => (id === 'antigravity' ? 2 : 0),
     }
 
     await agents.ensureReady('antigravity')
     await agents.ensureReady('antigravity~work')
     agents.startLimitReads()
 
+    const expectedDefaultProbe = path.join(root, 'reports', 'agy-default-usage-probe')
     const expectedWorkProbe = antigravityUsageProbeHome(
       workFolder,
       process.platform === 'win32' ? 'win32' : process.platform,
     )
-    // The idle isolated account polls normally while the busy default account is deferred.
-    await waitFor(() => runProgram.mock.calls.length >= 1)
-    await new Promise((resolve) => setTimeout(resolve, 80))
-    const calledHomes = runProgram.mock.calls.map(([opts]) =>
-      process.platform === 'win32' ? opts.env.USERPROFILE : opts.env.HOME,
-    )
-    expect(calledHomes.every((home) => home === expectedWorkProbe)).toBe(true)
-
-    // Releasing the busy default account flushes only its deferred read.
-    defaultBusy = 0
-    agents.sessionActivityChanged('antigravity')
-    await waitFor(() =>
-      runProgram.mock.calls.some(
-        ([opts]) =>
-          (process.platform === 'win32' ? opts.env.USERPROFILE : opts.env.HOME) !==
-          expectedWorkProbe,
-      ),
-    )
+    await waitFor(() => {
+      const calledHomes = runProgram.mock.calls.map(([opts]) =>
+        process.platform === 'win32' ? opts.env.USERPROFILE : opts.env.HOME,
+      )
+      return calledHomes.includes(expectedWorkProbe) && calledHomes.includes(expectedDefaultProbe)
+    })
   })
 
-  it('still honors explicit force: true refreshes while busy and clears deferred state', async () => {
+  it('honors cooldown and explicit force: true refreshes while busy', async () => {
     const { agents, runProgram } = await makeAntigravityManager({
       writeDefaultAuthState: true,
       timings: { limitsMs: 60_000 },
@@ -983,22 +973,26 @@ describe('Google Antigravity plan limits', () => {
       busySessions: () => busy,
     }
 
-    // Non-forced read defers while busy.
+    // First non-forced read succeeds immediately in the isolated probe HOME even while busy.
     await agents.refreshLimits('antigravity')
-    expect(runProgram).not.toHaveBeenCalled()
-
-    // Explicit force: true still respects the user's manual refresh.
-    await agents.refreshLimits('antigravity', { force: true })
     expect(runProgram).toHaveBeenCalledTimes(1)
+
+    // Subsequent non-forced read inside cooldown is skipped.
+    await agents.refreshLimits('antigravity')
+    expect(runProgram).toHaveBeenCalledTimes(1)
+
+    // Explicit force: true bypasses the 60s cooldown.
+    await agents.refreshLimits('antigravity', { force: true })
+    expect(runProgram).toHaveBeenCalledTimes(2)
 
     // Becoming idle inside the cooldown window does not trigger a redundant read.
     busy = 0
     agents.sessionActivityChanged('antigravity')
     await new Promise((resolve) => setTimeout(resolve, 30))
-    expect(runProgram).toHaveBeenCalledTimes(1)
+    expect(runProgram).toHaveBeenCalledTimes(2)
   })
 
-  it('skips background agy -p /usage during running turns, approvals, background tasks, and subagents via SessionManager', async () => {
+  it('reports busySessions accurately via SessionManager while allowing isolated probe HOME polling', async () => {
     const stub = makeStubConnection()
     const captured: { hooks: ConnectionHooks | null } = { hooks: null }
     const { agents, runProgram, root } = await makeAntigravityManager({
@@ -1053,16 +1047,21 @@ describe('Google Antigravity plan limits', () => {
       const acpId = [...stub.targets.keys()][0]!
       const target = stub.targets.get(acpId)!
 
-      // 1. Start a running turn: background polling must skip `agy -p /usage`.
+      // 1. Start a running turn: busySessions/isBusy report busy, while isolated probe HOME still polls cleanly.
       await sessions.prompt(created.id, [{ type: 'text', text: 'long turn' }])
       await waitFor(() => sessions.summary(created.id).status === 'running')
       expect(captured.hooks?.isBusy?.()).toBe(true)
 
+      const expectedDefaultProbe = path.join(root, 'reports', 'agy-default-usage-probe')
       agents.startLimitReads()
-      await new Promise((resolve) => setTimeout(resolve, 100))
-      expect(runProgram).not.toHaveBeenCalled()
+      await waitFor(() => runProgram.mock.calls.length >= 1)
+      expect(
+        process.platform === 'win32'
+          ? runProgram.mock.calls[0]![0].env.USERPROFILE
+          : runProgram.mock.calls[0]![0].env.HOME,
+      ).toBe(expectedDefaultProbe)
 
-      // 2. Enter awaiting_permission while the turn is active: still busy and skipped.
+      // 2. Enter awaiting_permission while the turn is active: busySessions stays 1.
       const permAbort = new AbortController()
       const permPromise = target.requestPermission(
         {
@@ -1093,8 +1092,7 @@ describe('Google Antigravity plan limits', () => {
       )
       await waitFor(() => sessions.summary(created.id).status === 'awaiting_permission')
       expect(agents.hooks.busySessions?.('antigravity')).toBe(1)
-      await new Promise((resolve) => setTimeout(resolve, 60))
-      expect(runProgram).not.toHaveBeenCalled()
+      expect(captured.hooks?.isBusy?.()).toBe(true)
 
       // 3. Register an active background task before answering permission and ending the turn.
       target.apply({
@@ -1119,13 +1117,13 @@ describe('Google Antigravity plan limits', () => {
       })
       permAbort.abort()
       await permPromise.catch(() => {})
+      await waitFor(() => stub.hasPendingPrompt())
       stub.finishPrompt()
       await waitFor(() => sessions.summary(created.id).status === 'ready')
 
-      // Still busy because the background command is running: must NOT flush yet.
+      // Still busy because the background command is running.
       expect(agents.hooks.busySessions?.('antigravity')).toBe(1)
-      await new Promise((resolve) => setTimeout(resolve, 90))
-      expect(runProgram).not.toHaveBeenCalled()
+      expect(captured.hooks?.isBusy?.()).toBe(true)
 
       // 4. Register a running subagent while clearing the background shell task and backgroundRunning.
       target.apply({
@@ -1155,8 +1153,7 @@ describe('Google Antigravity plan limits', () => {
         ],
       })
       expect(agents.hooks.busySessions?.('antigravity')).toBe(1)
-      await new Promise((resolve) => setTimeout(resolve, 90))
-      expect(runProgram).not.toHaveBeenCalled()
+      expect(captured.hooks?.isBusy?.()).toBe(true)
 
       // 5. Complete the subagent: session is now fully idle -> flushes!
       target.apply({
@@ -1398,15 +1395,11 @@ describe('Google Antigravity plan limits', () => {
       },
     })
 
-    // 活跃会话忙碌期间，skipCooldown 仍遵守忙碌避让，不强行拉起 agy 干扰会话。
+    // 即使有活跃会话，由于默认账号运行在隔离探针目录，skipCooldown 也能立即读回官方重置后的 0% 额度。
     busy = 1
-    await agents.refreshLimits('antigravity', { skipCooldown: true, probePlan: false })
-    expect(runProgram).toHaveBeenCalledTimes(1)
-
-    // 会话空闲后，即使未满 60s 常规冷却，skipCooldown 也能立即读回官方重置后的 0% 额度。
-    busy = 0
     await agents.refreshLimits('antigravity', { skipCooldown: true, probePlan: false })
     expect(runProgram).toHaveBeenCalledTimes(2)
     expect(agents.status('antigravity').limits[0]?.usedPercent).toBe(0)
+    busy = 0
   })
 })

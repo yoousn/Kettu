@@ -66,7 +66,7 @@ function readCardOrder(): string[] {
  * Reads the plan limits the popover lists again, each account once through one of its hosts; the
  * host asks each agent at most once a minute.
  */
-export async function readPlanLimits(): Promise<void> {
+export async function readPlanLimits(options?: { force?: boolean }): Promise<void> {
   const accounts = focusUnidentifiedAccounts(
     accountAgents(shownHostAgents(), planReadingsOf(useAgentsStore.getState())),
     activeHostId(),
@@ -76,7 +76,7 @@ export async function readPlanLimits(): Promise<void> {
   for (const [key, ways] of planLimitWays()) {
     if (!listed.has(key)) continue
     tasks.push(
-      readLimitsThrough(ways).catch((error: unknown) => {
+      readLimitsThrough(ways, options).catch((error: unknown) => {
         console.warn(`Could not read the plan limits: ${errorMessage(error)}`)
       }),
     )

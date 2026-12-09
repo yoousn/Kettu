@@ -442,7 +442,7 @@ export function BoardQuotaCard({ sessionId }: { sessionId: string }) {
     if (refreshing) return
     setRefreshing(true)
     const startedAt = Date.now()
-    void readPlanLimits().finally(() => {
+    void readPlanLimits({ force: true }).finally(() => {
       const wait = Math.max(0, 420 - (Date.now() - startedAt))
       if (refreshTimerRef.current) clearTimeout(refreshTimerRef.current)
       refreshTimerRef.current = setTimeout(() => {

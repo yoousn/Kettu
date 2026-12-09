@@ -205,8 +205,15 @@ export function loadContext(sessionId: string, key: string, force = false): void
 }
 
 /** Asks the agent for the current use of its plan limits; they arrive in its status. */
-export function refreshLimits(agentId: AgentId, hostId: string | null = null): Promise<void> {
-  return hostAt(hostId, 'agents.refreshLimits', { agentId })
+export function refreshLimits(
+  agentId: AgentId,
+  hostId: string | null = null,
+  options?: { force?: boolean },
+): Promise<void> {
+  return hostAt(hostId, 'agents.refreshLimits', {
+    agentId,
+    ...(options?.force ? { force: true } : {}),
+  })
 }
 
 /** Spends one of an account's reset credits through `hostId`'s agent; it cannot be undone. */
@@ -230,11 +237,14 @@ export function planLimitWays(): Map<string, LimitWay[]> {
 }
 
 /** Reads a card's limits through the first of `ways` that answers; rejects as the last one did. */
-export async function readLimitsThrough(ways: readonly LimitWay[]): Promise<void> {
+export async function readLimitsThrough(
+  ways: readonly LimitWay[],
+  options?: { force?: boolean },
+): Promise<void> {
   let error: unknown = new Error('No host to read the plan limits through')
   for (const way of ways) {
     try {
-      await refreshLimits(way.agentId, way.hostId)
+      await refreshLimits(way.agentId, way.hostId, options)
       return
     } catch (failed) {
       error = failed
