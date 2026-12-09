@@ -10,7 +10,7 @@ import { Diagnostics } from './diagnostics'
 import type { Projects } from './projects'
 import type { ScratchFolders } from './scratch'
 import {
-  forkCut,
+  forkSlice,
   SessionManager,
   type SessionEvents,
 } from './sessions'
@@ -238,8 +238,8 @@ describe('universal carry-based fork fallback', () => {
     expect(carriedBlock?.type === 'text' ? carriedBlock.text : '').not.toContain('turn 2 question')
   })
 
-  it('forkCut keeps entries with point=null when agent entry lacks messageId', () => {
-    const cut = forkCut(
+  it('forkSlice keeps entries with point=null when agent entry lacks messageId', () => {
+    const cut = forkSlice(
       {
         order: ['u-1', 'e-2', 'u-3', 'e-4'],
         byId: {

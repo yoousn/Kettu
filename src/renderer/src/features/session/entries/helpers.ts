@@ -1,6 +1,7 @@
 import { ALREADY_ANSWERED } from '@shared/agent-host'
 import { singleLineCommandPreview } from '@shared/command-preview'
 import {
+  entryMessageId,
   isDiffContentItem,
   toolContentItems,
   type DiffContentItem,
