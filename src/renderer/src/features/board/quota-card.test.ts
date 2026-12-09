@@ -5,7 +5,7 @@ import type { PlanLimit, SessionSummary } from '@shared/agent-host'
 import type { ConfigOption } from '@shared/thread'
 import type { AccountAgent } from '@renderer/lib/plan-readings'
 
-const readPlanLimitsMock = vi.fn(async () => {})
+const readPlanLimitsMock = vi.fn(async (_options?: { force?: boolean }) => {})
 const openUsageMock = vi.fn()
 let mockAccounts: AccountAgent[] = []
 let mockSessionsById: Record<string, SessionSummary> = {}
@@ -38,7 +38,7 @@ vi.mock('@renderer/components/plan-limit-view', () => ({
 
 vi.mock('@renderer/features/account/plan-ring', () => ({
   useAccountsWithLimits: () => mockAccounts,
-  readPlanLimits: () => readPlanLimitsMock(),
+  readPlanLimits: (options?: { force?: boolean }) => readPlanLimitsMock(options),
 }))
 
 vi.mock('@renderer/features/session/composer/usage', () => ({

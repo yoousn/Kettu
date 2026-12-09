@@ -274,11 +274,14 @@ export function planLimitWays(): Map<string, LimitWay[]> {
 }
 
 /** Reads a card's limits through the first of `ways` that answers; rejects as the last one did. */
-export async function readLimitsThrough(ways: readonly LimitWay[]): Promise<void> {
+export async function readLimitsThrough(
+  ways: readonly LimitWay[],
+  options?: { force?: boolean },
+): Promise<void> {
   let error: unknown = new Error('No host to read the plan limits through')
   for (const way of ways) {
     try {
-      await refreshLimits(way.agentId, way.hostId)
+      await refreshLimits(way.agentId, way.hostId, options)
       return
     } catch (failed) {
       error = failed

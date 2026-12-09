@@ -599,39 +599,40 @@ interface AgyLogObservation extends AgyObservedIdentity {
   mtimeMs: number | null
 }
 
-async function readAgyLogObservation(
-  home: string,
+async function readAgyLogObservations(
+  homes: readonly string[],
   platform: Platform = process.platform as Platform,
 ): Promise<AgyLogObservation> {
   const p = pathMod(platform)
-  const dir = p.join(home, '.gemini', 'antigravity-cli', 'log')
-  let entries: string[]
-  try {
-    entries = await readdir(dir)
-  } catch {
-    return {
-      email: null,
-      usesFileStorage: null,
-      sourceKey: null,
-      observedAtMs: null,
-      mtimeMs: null,
+  const inspected: LogFileObservation[] = []
+  const seenHomes = new Set<string>()
+  for (const home of homes) {
+    if (!home || seenHomes.has(home)) continue
+    seenHomes.add(home)
+    const dir = p.join(home, '.gemini', 'antigravity-cli', 'log')
+    let entries: string[]
+    try {
+      entries = await readdir(dir)
+    } catch {
+      continue
     }
+    // Inspect the newest files of both `acp-*` and `cli-*` logs separately so a long history of
+    // `cli-*` logs never hides a newer `acp-*` sign-in log (or vice versa) without statting the
+    // entire log directory.
+    const acpCandidates = entries
+      .filter((name) => name.endsWith('.log') && name.startsWith('acp-'))
+      .sort(compareCandidateNames)
+      .slice(0, MAX_LOG_CANDIDATES_PER_KIND)
+    const cliCandidates = entries
+      .filter((name) => name.endsWith('.log') && name.startsWith('cli-'))
+      .sort(compareCandidateNames)
+      .slice(0, MAX_LOG_CANDIDATES_PER_KIND)
+    const candidates = [...acpCandidates, ...cliCandidates]
+    const found = (
+      await Promise.all(candidates.map((name) => inspectAgyLogFile(p.join(dir, name), name)))
+    ).filter((entry): entry is LogFileObservation => entry !== null)
+    inspected.push(...found)
   }
-  // Inspect the newest files of both `acp-*` and `cli-*` logs separately so a long history of
-  // `cli-*` logs never hides a newer `acp-*` sign-in log (or vice versa) without statting the
-  // entire log directory.
-  const acpCandidates = entries
-    .filter((name) => name.endsWith('.log') && name.startsWith('acp-'))
-    .sort(compareCandidateNames)
-    .slice(0, MAX_LOG_CANDIDATES_PER_KIND)
-  const cliCandidates = entries
-    .filter((name) => name.endsWith('.log') && name.startsWith('cli-'))
-    .sort(compareCandidateNames)
-    .slice(0, MAX_LOG_CANDIDATES_PER_KIND)
-  const candidates = [...acpCandidates, ...cliCandidates]
-  const inspected = (
-    await Promise.all(candidates.map((name) => inspectAgyLogFile(p.join(dir, name), name)))
-  ).filter((entry): entry is LogFileObservation => entry !== null)
 
   let bestEmail: LogFileObservation | null = null
   let bestStorage: LogFileObservation | null = null
@@ -655,6 +656,13 @@ async function readAgyLogObservation(
   }
 }
 
+async function readAgyLogObservation(
+  home: string,
+  platform: Platform = process.platform as Platform,
+): Promise<AgyLogObservation> {
+  return readAgyLogObservations([home], platform)
+}
+
 /** Reads the newest `agy` log files under `<home>/.gemini/antigravity-cli/log` for observed identity. */
 export async function readAgyLogIdentity(
   home: string,
@@ -666,16 +674,19 @@ export async function readAgyLogIdentity(
 
 /**
  * Read-only identity lookup for the default Google Antigravity account. Never invokes OS keychain
- * tools or prompts; combines the newest `agy` log observation with the local file-backed token
- * when `agy` uses file storage (such as headless Linux servers) or holds a newer local token.
+ * tools or prompts; combines the newest `agy` log observation (including optional isolated usage
+ * probe home logs) with the local file-backed token when `agy` uses file storage (such as headless
+ * Linux servers) or holds a newer local token.
  */
 export async function readDefaultAgyObservedIdentity(
   home: string,
   platform: Platform = process.platform as Platform,
+  extraLogHome?: string | null,
 ): Promise<AgyObservedIdentity> {
   const tokenPath = antigravityTokenFile(home, platform)
+  const logHomes = extraLogHome ? [home, extraLogHome] : [home]
   const [log, tokenInfo, tokenSummary] = await Promise.all([
-    readAgyLogObservation(home, platform),
+    readAgyLogObservations(logHomes, platform),
     stat(tokenPath).catch(() => null),
     readAgyTokenSummary(tokenPath),
   ])

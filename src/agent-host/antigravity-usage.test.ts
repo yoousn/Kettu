@@ -1,11 +1,15 @@
 // Security and protocol boundary tests for Antigravity usage error classification and Google
 // account verification link extraction from `agy` output and CLI logs.
 
-import { mkdir, utimes, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, stat, utimes, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { antigravityUsageProbeHome, writeAgyTokenFile } from './antigravity-token'
-import type { ProgramRun } from './adapter-install'
+import {
+  antigravityTokenFile,
+  antigravityUsageProbeHome,
+  writeAgyTokenFile,
+} from './antigravity-token'
+import type { ProgramOptions, ProgramRun } from './adapter-install'
 import {
   AntigravityLimitsError,
   antigravityLimitsErrorAction,
@@ -285,5 +289,78 @@ describe('readAntigravityUsage account verification classification', () => {
 
     expect(caught).toBeInstanceOf(Error)
     expect(antigravityLimitsErrorAction(caught)).toBeNull()
+  })
+
+  it('runs default Antigravity accounts in a conversation-free defaultProbeHome without requiring a token file and prunes excess probe logs', async () => {
+    const tmpRoot = await tempFolder('kettu-agy-default-probe-')
+    const sourceHome = path.join(tmpRoot, 'user-home')
+    const probeHome = path.join(tmpRoot, 'reports', 'agy-default-usage-probe')
+    const platform = process.platform === 'win32' ? 'win32' : process.platform
+    const staleConvDir = path.join(probeHome, '.gemini', 'antigravity-cli', 'conversations')
+    const probeLogDir = path.join(probeHome, '.gemini', 'antigravity-cli', 'log')
+    const probeToken = antigravityTokenFile(probeHome, platform)
+
+    await mkdir(path.join(sourceHome, '.gemini', 'antigravity-cli', 'cache'), { recursive: true })
+    await writeFile(
+      path.join(sourceHome, '.gemini', 'antigravity-cli', 'cache', 'acp-auth-state.json'),
+      JSON.stringify({ methodId: 'oauth-personal' }),
+      'utf8',
+    )
+    await mkdir(staleConvDir, { recursive: true })
+    await writeFile(path.join(staleConvDir, 'stale.pb'), 'stale', 'utf8')
+    await mkdir(probeLogDir, { recursive: true })
+    for (let i = 0; i < 8; i++) {
+      await writeFile(path.join(probeLogDir, `cli-20261209_00000${i}.log`), `log-${i}\n`, 'utf8')
+    }
+
+    const asked: ProgramOptions[] = []
+    let convExistsDuringRun = true
+    let probeTokenExistsDuringRun = true
+    const usageReply = {
+      status: 'OK',
+      account: { email: 'user@example.com', planName: 'Google AI Pro' },
+      quotaGroups: [
+        {
+          label: 'Gemini 3.1 Pro',
+          remainingPercentage: 80,
+          resetTime: '2026-12-10T12:00:00Z',
+        },
+      ],
+    }
+
+    const result = await readAntigravityUsage(
+      {
+        name: 'Google Antigravity',
+        program: '/usr/local/bin/agy',
+        args: [],
+        env: platform === 'win32' ? { USERPROFILE: sourceHome } : { HOME: sourceHome },
+        cwd: sourceHome,
+        platform,
+        timeoutMs: 5_000,
+        version: '1.5.28',
+        defaultProbeHome: probeHome,
+        defaultSourceHome: sourceHome,
+        run: async (options) => {
+          asked.push(options)
+          convExistsDuringRun = await stat(staleConvDir)
+            .then(() => true)
+            .catch(() => false)
+          probeTokenExistsDuringRun = await stat(probeToken)
+            .then(() => true)
+            .catch(() => false)
+          const stdout = JSON.stringify(usageReply)
+          return makeProgramRun(stdout, stdout, 0)
+        },
+      },
+      Date.parse('2026-12-10T10:00:00Z'),
+    )
+
+    expect(result.limits).toHaveLength(1)
+    expect(asked).toHaveLength(1)
+    expect(platform === 'win32' ? asked[0]!.env.USERPROFILE : asked[0]!.env.HOME).toBe(probeHome)
+    expect(convExistsDuringRun).toBe(false)
+    expect(probeTokenExistsDuringRun).toBe(false)
+    const remainingLogs = (await readdir(probeLogDir)).filter((name) => name.endsWith('.log'))
+    expect(remainingLogs.length).toBeLessThanOrEqual(6)
   })
 })
