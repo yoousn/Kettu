@@ -3,3 +3,5 @@
 *.asar.*
 *.log
 unpacked-*/
+tray-orig/
+app-icons-orig/

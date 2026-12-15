@@ -317,15 +317,25 @@ describe('readAntigravityUsage account verification classification', () => {
     let convExistsDuringRun = true
     let probeTokenExistsDuringRun = true
     const usageReply = {
-      status: 'OK',
-      account: { email: 'user@example.com', planName: 'Google AI Pro' },
-      quotaGroups: [
-        {
-          label: 'Gemini 3.1 Pro',
-          remainingPercentage: 80,
-          resetTime: '2026-12-10T12:00:00Z',
+      status: 'SUCCESS',
+      command: {
+        name: 'usage',
+        data: {
+          groups: [
+            {
+              name: 'Gemini 3.1 Pro',
+              description: 'Models within this group: gemini-3.1-pro-high',
+              buckets: [
+                {
+                  window: '5h',
+                  remaining_fraction: 0.8,
+                  reset_time: '2026-12-10T12:00:00Z',
+                },
+              ],
+            },
+          ],
         },
-      ],
+      },
     }
 
     const result = await readAntigravityUsage(

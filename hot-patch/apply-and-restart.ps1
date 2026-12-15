@@ -15,9 +15,18 @@ $repoDir = Split-Path -Parent $patchDir
 $kettuDir = if ($env:KETTU_INSTALL_DIR) { $env:KETTU_INSTALL_DIR } else { "G:\AI\kettu" }
 $kettuExe = Join-Path $kettuDir "Kettu.exe"
 $liveAsar = Join-Path $kettuDir "resources\app.asar"
-$liveUnpackedChunks = Join-Path $kettuDir "resources\app.asar.unpacked\out\main\chunks"
+$liveUnpackedRoot = Join-Path $kettuDir "resources\app.asar.unpacked"
+$liveUnpackedChunks = Join-Path $liveUnpackedRoot "out\main\chunks"
+$liveUnpackedNdc = Join-Path $liveUnpackedRoot "node_modules\@node-datachannel"
+$liveTrayDir = Join-Path $kettuDir "resources\tray"
+$liveAppIconsDir = Join-Path $kettuDir "resources\app-icons"
 $patchedAsar = Join-Path $patchDir "app.asar.patched"
 $stagedUnpacked = Join-Path $patchDir "unpacked-patched"
+$stagedUnpackedTree = Join-Path $patchDir "unpacked-tree"
+$repoTrayDir = Join-Path $repoDir "resources\tray"
+$repoAppIconsDir = Join-Path $repoDir "resources\app-icons"
+$backupTrayDir = Join-Path $patchDir "tray-orig"
+$backupAppIconsDir = Join-Path $patchDir "app-icons-orig"
 $logFile = Join-Path $patchDir "apply.log"
 
 function Log([string]$msg) {
@@ -135,7 +144,37 @@ try {
   }
   Log "Verified live app.asar SHA-256: $dstHash"
 
-  if (Test-Path $stagedUnpacked) {
+  if (Test-Path $stagedUnpackedTree) {
+    if (-not (Test-Path $liveUnpackedChunks)) {
+      New-Item -ItemType Directory -Path $liveUnpackedChunks -Force | Out-Null
+    }
+    for ($i = 1; $i -le 15; $i++) {
+      try {
+        Get-ChildItem -Path $liveUnpackedChunks -Filter "router-*.js" -ErrorAction SilentlyContinue |
+          Remove-Item -Force -ErrorAction Stop
+        if (Test-Path (Join-Path $stagedUnpackedTree "node_modules\@node-datachannel")) {
+          if (Test-Path $liveUnpackedNdc) {
+            Remove-Item -Path $liveUnpackedNdc -Recurse -Force -ErrorAction Stop
+          }
+        }
+        $stagedFiles = Get-ChildItem -Path $stagedUnpackedTree -Recurse -File
+        foreach ($sf in $stagedFiles) {
+          $rel = $sf.FullName.Substring($stagedUnpackedTree.Length).TrimStart('\', '/')
+          $dst = Join-Path $liveUnpackedRoot $rel
+          $dstParent = Split-Path -Parent $dst
+          if (-not (Test-Path $dstParent)) {
+            New-Item -ItemType Directory -Path $dstParent -Force | Out-Null
+          }
+          Copy-Item -Path $sf.FullName -Destination $dst -Force -ErrorAction Stop
+        }
+        Log "Synced $($stagedFiles.Count) unpacked file(s) into $liveUnpackedRoot"
+        break
+      } catch {
+        if ($i -eq 15) { throw }
+        Start-Sleep -Milliseconds 400
+      }
+    }
+  } elseif (Test-Path $stagedUnpacked) {
     if (-not (Test-Path $liveUnpackedChunks)) {
       New-Item -ItemType Directory -Path $liveUnpackedChunks -Force | Out-Null
     }
@@ -150,6 +189,28 @@ try {
         Start-Sleep -Milliseconds 400
       }
     }
+  }
+
+  # Sync updated extraResources (tray icons and selectable app icons) with one-time backup of originals.
+  if (Test-Path $repoTrayDir) {
+    if ((Test-Path $liveTrayDir) -and -not (Test-Path $backupTrayDir)) {
+      Copy-Item -Path $liveTrayDir -Destination $backupTrayDir -Recurse -Force
+    }
+    if (-not (Test-Path $liveTrayDir)) {
+      New-Item -ItemType Directory -Path $liveTrayDir -Force | Out-Null
+    }
+    Copy-Item -Path (Join-Path $repoTrayDir "*") -Destination $liveTrayDir -Recurse -Force
+    Log "Synced tray resources -> $liveTrayDir"
+  }
+  if (Test-Path $repoAppIconsDir) {
+    if ((Test-Path $liveAppIconsDir) -and -not (Test-Path $backupAppIconsDir)) {
+      Copy-Item -Path $liveAppIconsDir -Destination $backupAppIconsDir -Recurse -Force
+    }
+    if (-not (Test-Path $liveAppIconsDir)) {
+      New-Item -ItemType Directory -Path $liveAppIconsDir -Force | Out-Null
+    }
+    Copy-Item -Path (Join-Path $repoAppIconsDir "*") -Destination $liveAppIconsDir -Recurse -Force
+    Log "Synced app-icons resources -> $liveAppIconsDir"
   }
 
   Log "[4/4] Relaunching Kettu..."

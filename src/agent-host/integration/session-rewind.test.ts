@@ -2857,7 +2857,7 @@ it('preserves concrete Fable 5.2 across rewind when default drifted to Haiku 5.5
   ).toBe(true)
 })
 
-it('rewinds an Antigravity 1.5.28+ session via native turn-level session/fork, resets first message, and surfaces rewind.noPoint on missing or -32602 anchors (#5714)', async () => {
+it('rewinds an Antigravity 1.5.28+ session via native turn-level session/fork, resets first message, and falls back to carried fresh session on missing or -32602 anchors (#5714)', async () => {
   let nextSession = 0
   let nextStep = 0
   let emitMessageId = true
@@ -3005,20 +3005,15 @@ it('rewinds an Antigravity 1.5.28+ session via native turn-level session/fork, r
   expect(window.thread(id).session.acpSessionId).toBe(forkedId)
   expect(resumedCalls).toContain(forkedId)
 
-  // 3) Scenario C (-32602): upstream rejects fork point -> restores turns and surfaces rewind.noPoint.
+  // 3) Scenario C (-32602): upstream rejects fork point -> gracefully falls back to fresh session + handover.
   rejectInvalidPoint = true
+  const newCountBeforeFallback = newCalls.length
   const twoEdited = entryOf(window, id, 'second edited')
   await window.request('sessions.rewind', { sessionId: id, entryId: twoEdited.id, draft: [] })
-  await window.request('sessions.queue', {
-    sessionId: id,
-    content: [{ type: 'text', text: 'will fail' }],
-  })
-  await window.until(
-    () =>
-      window.thread(id).session.rewound === null &&
-      said(window.entries(id)).includes('second edited') &&
-      window.entries(id).some((e) => e.kind === 'notice' && e.severity === 'error'),
-  )
+  await send('recovered via fallback')
+  expect(newCalls.length).toBe(newCountBeforeFallback + 1)
+  expect(window.thread(id).session.rewound).toBeNull()
+  expect(said(window.entries(id))).toEqual(['first', 'recovered via fallback'])
   rejectInvalidPoint = false
 
   // 4) Scenario A: rewind to first user message -> resets to empty sessionId and opens fresh session.
@@ -3029,23 +3024,18 @@ it('rewinds an Antigravity 1.5.28+ session via native turn-level session/fork, r
   expect(newCalls.length).toBe(newCountBefore + 1)
   expect(window.thread(id).session.acpSessionId).toBe(newCalls.at(-1))
 
-  // 5) Scenario C (missing messageId anchor): reply without messageId -> rewind to turn 2 fails cleanly.
+  // 5) Scenario C (missing messageId anchor): reply without messageId -> gracefully falls back to fresh session + handover.
   emitMessageId = false
   await send('no anchor turn')
   emitMessageId = true
   await send('after no anchor')
+  const newCountBeforeMissing = newCalls.length
   const afterNoAnchor = entryOf(window, id, 'after no anchor')
   await window.request('sessions.rewind', { sessionId: id, entryId: afterNoAnchor.id, draft: [] })
-  await window.request('sessions.queue', {
-    sessionId: id,
-    content: [{ type: 'text', text: 'should reject missing anchor' }],
-  })
-  await window.until(
-    () =>
-      window.thread(id).session.rewound === null &&
-      said(window.entries(id)).includes('after no anchor') &&
-      window.entries(id).some((e) => e.kind === 'notice' && e.severity === 'error'),
-  )
+  await send('recovered missing anchor')
+  expect(newCalls.length).toBe(newCountBeforeMissing + 1)
+  expect(window.thread(id).session.rewound).toBeNull()
+  expect(said(window.entries(id))).toContain('recovered missing anchor')
 })
 
 it('computes rewindForkAnchor accurately for first turn, post-takeover first turn, middle turns, and missing anchors (#5714)', () => {

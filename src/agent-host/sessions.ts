@@ -138,7 +138,6 @@ import { CONTEXT_REFRESH_MS, type ContextEstimates } from '@shared/context'
 import {
   canEditAt,
   hasAgentOutput,
-  lastSwitchAt,
   isOwnPrompt,
   lastSwitchAt,
   promptLine,

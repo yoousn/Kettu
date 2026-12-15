@@ -2,7 +2,7 @@
 // Uses a temporary GIT_INDEX_FILE so real .git/index, HEAD, branches, and ignored files are never touched.
 
 import { randomBytes } from 'node:crypto'
-import { rm, rmdir, unlink } from 'node:fs/promises'
+import { access, rm, rmdir, unlink } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import type { Platform } from '@shared/platform'
@@ -62,6 +62,20 @@ async function pruneEmptyParents(
   }
 }
 
+async function hasGitAncestor(startDir: string): Promise<boolean> {
+  let dir = path.resolve(startDir)
+  while (true) {
+    try {
+      await access(path.join(dir, '.git'))
+      return true
+    } catch {
+      const parent = path.dirname(dir)
+      if (parent === dir) return false
+      dir = parent
+    }
+  }
+}
+
 /**
  * Captures the current Git working tree (tracked + untracked non-ignored files) into a loose
  * Git tree object using a temporary index file. Returns null outside a Git repo or on error.
@@ -70,6 +84,7 @@ export async function captureGitSnapshot(
   workDir: string,
   exec: Exec,
 ): Promise<GitTurnSnapshot | null> {
+  if (!(await hasGitAncestor(workDir))) return null
   const top = await exec('git', ['rev-parse', '--show-toplevel'], {
     cwd: workDir,
     timeoutMs: 4_000,

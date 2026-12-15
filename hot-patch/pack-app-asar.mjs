@@ -19,6 +19,7 @@ const BACKUP_ASAR = path.join(SCRIPT_DIR, "app.asar.orig");
 const BACKUP_UNPACKED_CHUNKS = path.join(SCRIPT_DIR, "unpacked-orig");
 const PATCHED_ASAR = path.join(SCRIPT_DIR, "app.asar.patched");
 const STAGED_UNPACKED_CHUNKS = path.join(SCRIPT_DIR, "unpacked-patched");
+const STAGED_UNPACKED_TREE = path.join(SCRIPT_DIR, "unpacked-tree");
 
 function readAsarHeader(fd) {
   const pre = Buffer.alloc(16);
@@ -92,14 +93,35 @@ function collectPackedFromHeader(node, prefix, out) {
 }
 
 function isExcludedOutEntry(relPath) {
-  return relPath === "out/daemon" || relPath === "out/third-party-notices.txt";
+  return (
+    relPath === "out/daemon" ||
+    relPath === "out/helpers" ||
+    relPath === "out/third-party-notices.txt"
+  );
 }
 
 function isUnpackedOutFile(relPath) {
   return /^out\/main\/chunks\/router-[^/]+\.js$/.test(relPath);
 }
 
-async function buildOutTree(dir, relPrefix, packedEntries, unpackedFiles) {
+function isExcludedNodeDatachannelEntry(relPath, name) {
+  if (name.startsWith(".")) return true;
+  if (
+    relPath === "node_modules/node-datachannel/src" ||
+    relPath === "node_modules/node-datachannel/CMakeLists.txt" ||
+    relPath === "node_modules/node-datachannel/tsconfig.json"
+  ) {
+    return true;
+  }
+  if (/\.md$/i.test(name) || /\.config\.[^/]+$/i.test(name) || /\.map$/i.test(name)) {
+    return true;
+  }
+  return false;
+}
+
+async function buildFsTree(dir, relPrefix, packedEntries, unpackedFiles, options = {}) {
+  const isExcluded = options.isExcluded ?? (() => false);
+  const isUnpacked = options.isUnpacked ?? (() => false);
   const tree = { files: {} };
   const entries = (await fsp.readdir(dir, { withFileTypes: true })).sort((a, b) =>
     a.name.localeCompare(b.name)
@@ -107,13 +129,22 @@ async function buildOutTree(dir, relPrefix, packedEntries, unpackedFiles) {
   for (const entry of entries) {
     const fullPath = path.join(dir, entry.name);
     const relPath = `${relPrefix}/${entry.name}`;
-    if (isExcludedOutEntry(relPath)) continue;
-    if (entry.isDirectory()) {
-      tree.files[entry.name] = await buildOutTree(fullPath, relPath, packedEntries, unpackedFiles);
-    } else if (entry.isFile()) {
+    const stat = entry.isSymbolicLink() ? await fsp.stat(fullPath) : null;
+    const isDir = stat ? stat.isDirectory() : entry.isDirectory();
+    const isFile = stat ? stat.isFile() : entry.isFile();
+    if (isExcluded(relPath, entry.name, isDir)) continue;
+    if (isDir) {
+      tree.files[entry.name] = await buildFsTree(
+        fullPath,
+        relPath,
+        packedEntries,
+        unpackedFiles,
+        options
+      );
+    } else if (isFile) {
       const buf = await fsp.readFile(fullPath);
       const integrity = computeAsarIntegrity(buf);
-      if (isUnpackedOutFile(relPath)) {
+      if (isUnpacked(relPath)) {
         tree.files[entry.name] = {
           size: buf.length,
           unpacked: true,
@@ -252,7 +283,51 @@ async function main() {
       },
     ];
     const unpackedFiles = [];
-    const outTree = await buildOutTree(BUILT_OUT_DIR, "out", diskEntries, unpackedFiles);
+    const outTree = await buildFsTree(BUILT_OUT_DIR, "out", diskEntries, unpackedFiles, {
+      isExcluded: (relPath) => isExcludedOutEntry(relPath),
+      isUnpacked: (relPath) => isUnpackedOutFile(relPath),
+    });
+
+    // Inject runtime dependencies added after the pristine base ASAR (e.g. node-datachannel for WebRTC P2P).
+    const ndcLinkPath = path.join(REPO_DIR, "node_modules", "node-datachannel");
+    let injectedNodeDatachannel = false;
+    if (fs.existsSync(ndcLinkPath)) {
+      const nmFiles = newHeader.files.node_modules?.files;
+      if (nmFiles) {
+        const ndcRealDir = fs.realpathSync(ndcLinkPath);
+        const ndcDepRoot = path.dirname(ndcRealDir);
+        if (!nmFiles["node-datachannel"]) {
+          nmFiles["node-datachannel"] = await buildFsTree(
+            ndcRealDir,
+            "node_modules/node-datachannel",
+            diskEntries,
+            unpackedFiles,
+            { isExcluded: (relPath, name) => isExcludedNodeDatachannelEntry(relPath, name) }
+          );
+          injectedNodeDatachannel = true;
+        }
+        const scopedNdcDir = path.join(ndcDepRoot, "@node-datachannel");
+        if (!nmFiles["@node-datachannel"] && fs.existsSync(scopedNdcDir)) {
+          nmFiles["@node-datachannel"] = await buildFsTree(
+            scopedNdcDir,
+            "node_modules/@node-datachannel",
+            diskEntries,
+            unpackedFiles,
+            { isUnpacked: () => true }
+          );
+        }
+        const detectLibcDir = path.join(ndcDepRoot, "detect-libc");
+        if (!nmFiles["detect-libc"] && fs.existsSync(detectLibcDir)) {
+          nmFiles["detect-libc"] = await buildFsTree(
+            detectLibcDir,
+            "node_modules/detect-libc",
+            diskEntries,
+            unpackedFiles,
+            { isExcluded: (_relPath, name) => /\.md$/i.test(name) || /\.d\.ts$/i.test(name) }
+          );
+        }
+      }
+    }
 
     // Preserve pristine out/helpers (e.g. kettu-mcp-bridge.exe, scrcpy-server) if not built locally.
     if (!outTree.files.helpers && baseHeader.files.out?.files?.helpers) {
@@ -330,11 +405,18 @@ async function main() {
       fs.closeSync(dstFd);
     }
 
-    // Stage unpacked router chunks for apply-and-restart.ps1
+    // Stage unpacked files (router chunks + native addons like @node-datachannel) preserving relative paths.
     await fsp.rm(STAGED_UNPACKED_CHUNKS, { recursive: true, force: true });
     await fsp.mkdir(STAGED_UNPACKED_CHUNKS, { recursive: true });
+    await fsp.rm(STAGED_UNPACKED_TREE, { recursive: true, force: true });
+    await fsp.mkdir(STAGED_UNPACKED_TREE, { recursive: true });
     for (const u of unpackedFiles) {
-      await fsp.copyFile(u.fullPath, path.join(STAGED_UNPACKED_CHUNKS, u.name));
+      const treeDst = path.join(STAGED_UNPACKED_TREE, ...u.relPath.split("/"));
+      await fsp.mkdir(path.dirname(treeDst), { recursive: true });
+      await fsp.copyFile(u.fullPath, treeDst);
+      if (isUnpackedOutFile(u.relPath)) {
+        await fsp.copyFile(u.fullPath, path.join(STAGED_UNPACKED_CHUNKS, u.name));
+      }
     }
 
     const totalBytes = headerBuf.length + cursor;
@@ -370,6 +452,19 @@ async function main() {
           throw new Error(`package.json version mismatch: expected ${stampedVersion}, got ${parsedPkg.version}`);
         }
         console.log(`Verified packed package.json version: ${parsedPkg.version}`);
+      }
+      if (injectedNodeDatachannel) {
+        if (!getNode(vh, "node_modules/node-datachannel/package.json")) {
+          throw new Error("Missing node_modules/node-datachannel/package.json in packed ASAR");
+        }
+        const nativeNode = getNode(
+          vh,
+          "node_modules/@node-datachannel/win32-x64-msvc/node_datachannel.node"
+        );
+        if (nativeNode && !nativeNode.unpacked) {
+          throw new Error("node_datachannel.node must be marked unpacked in ASAR header");
+        }
+        console.log("Verified bundled node-datachannel + unpacked native addon entry");
       }
       console.log("ASAR read-back SHA-256 verification: PASSED");
     } finally {

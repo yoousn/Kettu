@@ -1,5 +1,6 @@
 import { useSortable } from '@dnd-kit/react/sortable'
 import { useTranslation } from 'react-i18next'
+import type { PlanLimit } from '@shared/agent-host'
 import { AgentTile } from '@renderer/components/agents/agent-mark'
 import { PlanPart } from '@renderer/features/session/composer/usage'
 import { balanceLabel, monthDayTime, planBalance } from '@renderer/lib/format'
@@ -84,7 +85,13 @@ export function PlanLimitCard({
  * 侧边栏单账号套餐限额悬浮详情内容：展示账号头、套餐档位/主机、水波纹分组限额及底部余额与重置次数。
  * 供 `PlanRing`（底栏用量环悬浮）复用。
  */
-export function PlanLimitCardDetails({ card }: { card: PlanCard }) {
+export function PlanLimitCardDetails({
+  card,
+  holding,
+}: {
+  card: PlanCard
+  holding?: PlanLimit[]
+}) {
   const hostName = useHostName()
   const hosts = useWindowHost().kind === 'all' ? card.hostIds.map(hostName).join(' · ') : null
   const plan = card.account?.label ? joinPlanTier(card.account.label, card.account.tier) : null
@@ -110,7 +117,9 @@ export function PlanLimitCardDetails({ card }: { card: PlanCard }) {
         </div>
         {plan && hosts && <span className="min-w-0 truncate text-hint text-tertiary">{hosts}</span>}
       </div>
-      {hasLimits && <PlanPart limits={card.limits} account={card.account} showHeader={false} />}
+      {hasLimits && (
+        <PlanPart limits={card.limits} holding={holding} account={card.account} showHeader={false} />
+      )}
       {hasFooter && <HoverFooter balances={card.balances} resets={card.resets} />}
     </>
   )

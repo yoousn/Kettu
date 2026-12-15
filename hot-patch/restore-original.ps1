@@ -12,9 +12,15 @@ $patchDir = Split-Path -Parent $scriptPath
 $kettuDir = if ($env:KETTU_INSTALL_DIR) { $env:KETTU_INSTALL_DIR } else { "G:\AI\kettu" }
 $kettuExe = Join-Path $kettuDir "Kettu.exe"
 $liveAsar = Join-Path $kettuDir "resources\app.asar"
-$liveUnpackedChunks = Join-Path $kettuDir "resources\app.asar.unpacked\out\main\chunks"
+$liveUnpackedRoot = Join-Path $kettuDir "resources\app.asar.unpacked"
+$liveUnpackedChunks = Join-Path $liveUnpackedRoot "out\main\chunks"
+$liveUnpackedNdc = Join-Path $liveUnpackedRoot "node_modules\@node-datachannel"
+$liveTrayDir = Join-Path $kettuDir "resources\tray"
+$liveAppIconsDir = Join-Path $kettuDir "resources\app-icons"
 $origAsar = Join-Path $patchDir "app.asar.orig"
 $origUnpacked = Join-Path $patchDir "unpacked-orig"
+$origTrayDir = Join-Path $patchDir "tray-orig"
+$origAppIconsDir = Join-Path $patchDir "app-icons-orig"
 $logFile = Join-Path $patchDir "restore.log"
 
 function Log([string]$msg) {
@@ -115,6 +121,17 @@ try {
     Get-ChildItem -Path $liveUnpackedChunks -Filter "router-*.js" -ErrorAction SilentlyContinue |
       Remove-Item -Force -ErrorAction SilentlyContinue
     Copy-Item -Path (Join-Path $origUnpacked "*") -Destination $liveUnpackedChunks -Force
+  }
+  if (Test-Path $liveUnpackedNdc) {
+    Remove-Item -Path $liveUnpackedNdc -Recurse -Force -ErrorAction SilentlyContinue
+  }
+  if (Test-Path $origTrayDir) {
+    Remove-Item -Path $liveTrayDir -Recurse -Force -ErrorAction SilentlyContinue
+    Copy-Item -Path $origTrayDir -Destination $liveTrayDir -Recurse -Force
+  }
+  if (Test-Path $origAppIconsDir) {
+    Remove-Item -Path $liveAppIconsDir -Recurse -Force -ErrorAction SilentlyContinue
+    Copy-Item -Path $origAppIconsDir -Destination $liveAppIconsDir -Recurse -Force
   }
 
   Log "[3/3] Relaunching original Kettu..."
