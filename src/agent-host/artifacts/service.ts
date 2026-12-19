@@ -1271,7 +1271,7 @@ export class ArtifactService {
    * 仍可按需搜到；其余同 `listedTools`。
    */
   private async answeredTools(grant: Grant): Promise<Tool[]> {
-    const tools = this.listedTools(grant)
+    const tools = this.listedTools(grant).map(sanitizeMcpTool)
     if (!('sessionId' in grant) || !(await grant.memoryEmpty)) return tools
     return tools.map((tool) => {
       if (!ENTRY_MEMORY_TOOLS.has(tool.name)) return tool
@@ -2990,5 +2990,66 @@ export class ArtifactService {
       this.deps.log('error', `${name} failed: ${(error as Error).message}`)
       throw new McpError(ErrorCode.InternalError, `${name} failed: ${(error as Error).message}`)
     }
+  }
+}
+
+/**
+ * Normalizes MCP JSON Schema nodes so strict model APIs (e.g. Gemini / Antigravity) never reject
+ * Kettu's built-in tool declarations with HTTP 400 on union `type: ['string', 'null']` or
+ * `anyOf` / `oneOf` nullable branches.
+ */
+export function sanitizeMcpToolSchema(node: unknown): unknown {
+  if (!node || typeof node !== 'object' || Array.isArray(node)) return node
+  const out: Record<string, unknown> = { ...(node as Record<string, unknown>) }
+  if (Array.isArray(out.type)) {
+    const nonNull = out.type.filter((t) => t !== 'null')
+    if (nonNull.length > 0) out.type = nonNull[0]
+  }
+  if (!out.type && (Array.isArray(out.anyOf) || Array.isArray(out.oneOf))) {
+    const key = Array.isArray(out.anyOf) ? 'anyOf' : 'oneOf'
+    const rawBranches = out[key] as unknown[]
+    const branches = rawBranches.filter(
+      (branch): branch is Record<string, unknown> =>
+        Boolean(branch) &&
+        typeof branch === 'object' &&
+        !Array.isArray(branch) &&
+        (branch as Record<string, unknown>).type !== 'null',
+    )
+    const pick = branches.find((branch) => branch.type === 'array') ?? branches[0]
+    if (pick) {
+      const desc = out.description
+      const normPick = sanitizeMcpToolSchema(pick) as Record<string, unknown>
+      delete out[key]
+      Object.assign(out, normPick)
+      if (desc !== undefined) out.description = desc
+    }
+  }
+  if (out.properties && typeof out.properties === 'object' && !Array.isArray(out.properties)) {
+    const props: Record<string, unknown> = {}
+    for (const [k, v] of Object.entries(out.properties as Record<string, unknown>)) {
+      props[k] = sanitizeMcpToolSchema(v)
+    }
+    out.properties = props
+  }
+  if (out.items) {
+    out.items = Array.isArray(out.items)
+      ? out.items.map((item) => sanitizeMcpToolSchema(item))
+      : sanitizeMcpToolSchema(out.items)
+  }
+  if (
+    out.additionalProperties &&
+    typeof out.additionalProperties === 'object' &&
+    !Array.isArray(out.additionalProperties)
+  ) {
+    out.additionalProperties = sanitizeMcpToolSchema(out.additionalProperties)
+  }
+  return out
+}
+
+function sanitizeMcpTool(tool: Tool): Tool {
+  if (!tool?.inputSchema) return tool
+  return {
+    ...tool,
+    inputSchema: sanitizeMcpToolSchema(tool.inputSchema) as Tool['inputSchema'],
   }
 }

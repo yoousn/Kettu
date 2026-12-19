@@ -23,6 +23,7 @@ import {
 } from '../tool-gateway'
 import {
   ArtifactService,
+  sanitizeMcpToolSchema,
   type AgentProcess,
   type ArtifactServiceDeps,
   type ServiceSuggestMode,
@@ -3050,5 +3051,76 @@ describe('browser and terminal lifecycle guidance (#5907)', () => {
     expect(byName.get('terminal_run')).toContain('ordinary one-shot commands')
     expect(byName.get('terminal_run')).toContain('reusing the previous idle terminal')
     expect(byName.get('terminal_stop')).toContain('close temporary agent terminals')
+  })
+})
+
+describe('MCP tool schema sanitization for strict Gemini/Antigravity validators', () => {
+  it('collapses nullable array types and anyOf/oneOf unions recursively while preserving descriptions', () => {
+    const sanitized = sanitizeMcpToolSchema({
+      type: 'object',
+      properties: {
+        host: { type: ['string', 'null'], description: 'Target host' },
+        replaces: {
+          description: 'Sessions to archive',
+          anyOf: [{ type: 'string' }, { type: 'array', items: { type: ['string', 'null'] } }, { type: 'null' }],
+        },
+        nested: {
+          oneOf: [{ type: 'null' }, { type: 'object', additionalProperties: { type: ['number', 'null'] } }],
+        },
+      },
+    }) as Record<string, unknown>
+    expect(sanitized).toEqual({
+      type: 'object',
+      properties: {
+        host: { type: 'string', description: 'Target host' },
+        replaces: {
+          type: 'array',
+          description: 'Sessions to archive',
+          items: { type: 'string' },
+        },
+        nested: {
+          type: 'object',
+          additionalProperties: { type: 'number' },
+        },
+      },
+    })
+  })
+
+  it('strips union type arrays and anyOf/oneOf from all listed Kettu MCP tools', async () => {
+    const service = await everythingOn()
+    const { tools } = await rpc<{ tools: Tool[] }>(service, 'tools/list', {})
+    expect(tools.length).toBeGreaterThan(0)
+
+    const issues: string[] = []
+    const check = (node: unknown, loc: string) => {
+      if (!node || typeof node !== 'object') return
+      const obj = node as Record<string, unknown>
+      if (Array.isArray(obj.type)) issues.push(`${loc}: array type ${JSON.stringify(obj.type)}`)
+      if (obj.anyOf !== undefined) issues.push(`${loc}: anyOf remains`)
+      if (obj.oneOf !== undefined) issues.push(`${loc}: oneOf remains`)
+      if (obj.properties && typeof obj.properties === 'object' && !Array.isArray(obj.properties)) {
+        for (const [k, v] of Object.entries(obj.properties as Record<string, unknown>)) {
+          check(v, `${loc}.${k}`)
+        }
+      }
+      if (obj.items) {
+        if (Array.isArray(obj.items)) obj.items.forEach((it, idx) => check(it, `${loc}[${idx}]`))
+        else check(obj.items, `${loc}[]`)
+      }
+      if (obj.additionalProperties && typeof obj.additionalProperties === 'object') {
+        check(obj.additionalProperties, `${loc}.additionalProperties`)
+      }
+    }
+
+    for (const tool of tools) check(tool.inputSchema, tool.name)
+    expect(issues).toEqual([])
+    const archiveSession = tools.find((tool) => tool.name === 'archive_session')
+    expect((archiveSession?.inputSchema.properties?.host as { type?: unknown } | undefined)?.type).toBe(
+      'string',
+    )
+    const startSession = tools.find((tool) => tool.name === 'start_session')
+    expect((startSession?.inputSchema.properties?.project as { type?: unknown } | undefined)?.type).toBe(
+      'string',
+    )
   })
 })
