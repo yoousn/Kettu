@@ -23,6 +23,7 @@ import { accountCardKey, accountKey, ownKey, type CardResets } from '@renderer/l
 import { readJson, writeJson } from '@renderer/lib/storage'
 import { useNow } from '@renderer/lib/use-now'
 import { agentsOn, useAgentsStore } from '@renderer/stores/agents'
+import { PLAN_CARD_ORDER_KEY, setPlanCardOrder, usePlanOrderStore } from '@renderer/stores/plan-order'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { openUsage, useViewStore } from '@renderer/stores/view'
@@ -31,7 +32,6 @@ import { useHostName, useWindowHost } from '@renderer/stores/window-host'
 const BOARD_QUOTA_HIDDEN_KEY = 'board-quota-hidden-accounts'
 const BOARD_QUOTA_ONLY_CURRENT_KEY = 'board-quota-only-current'
 const BOARD_QUOTA_OPEN_KEY = 'board-quota-open'
-const PLAN_CARD_ORDER_KEY = 'plan-card-order'
 
 const prefsListeners = new Set<() => void>()
 
@@ -93,7 +93,7 @@ export function reorderBoardQuotaKeys(
   const next = [...new Set([...current, ...visibleKeys])].map((key) =>
     visibleSet.has(key) ? (nextVisible.next().value ?? key) : key,
   )
-  writeJson(PLAN_CARD_ORDER_KEY, next)
+  setPlanCardOrder(next)
   emitPrefsChange()
   return next
 }
@@ -132,8 +132,12 @@ function useBoardQuotaPrefs(): {
       setOpen(readCardOpen())
     }
     prefsListeners.add(sync)
+    const unsubPlanOrder = usePlanOrderStore.subscribe((state) => {
+      setOrder(state.order)
+    })
     return () => {
       prefsListeners.delete(sync)
+      unsubPlanOrder()
     }
   }, [])
 
