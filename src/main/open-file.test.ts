@@ -10,7 +10,8 @@ vi.mock('electron', () => ({
   },
 }))
 
-const { isBlockedExecutablePath, openLocalFile, showLocalItem } = await import('./open-file')
+const { isBlockedExecutablePath, openLocalFile, openLocalFolder, showLocalItem } =
+  await import('./open-file')
 
 const tempDirs: string[] = []
 
@@ -529,5 +530,40 @@ describe('showLocalItem', () => {
       }),
     ).rejects.toThrow()
     expect(showItemInFolder).not.toHaveBeenCalled()
+  })
+})
+
+describe('openLocalFolder', () => {
+  it('opens an existing local directory directly via shell.openPath', async () => {
+    const dir = await makeTempDir()
+    const sub = path.join(dir, '项目 目录')
+    await mkdir(sub)
+    const openPath = vi.fn<(folder: string) => Promise<string>>(async () => '')
+
+    await openLocalFolder(sub, { openPath })
+
+    expect(openPath).toHaveBeenCalledTimes(1)
+    expect(openPath.mock.calls[0]![0]).toMatch(/项目 目录$/)
+  })
+
+  it('rejects regular files, missing directories, and macOS .app bundles', async () => {
+    const dir = await makeTempDir()
+    const file = path.join(dir, 'README.md')
+    await writeFile(file, '# hi\n')
+    const openPath = vi.fn(async () => '')
+
+    await expect(openLocalFolder(file, { openPath })).rejects.toThrow(/README\.md/)
+    await expect(openLocalFolder(path.join(dir, 'missing-dir'), { openPath })).rejects.toThrow(
+      /missing-dir/,
+    )
+    await expect(
+      openLocalFolder('/Applications/Tool.app', {
+        platform: 'darwin',
+        realpath: async () => '/Applications/Tool.app',
+        stat: async () => ({ isFile: () => false, isDirectory: () => true, mode: 0o755 }),
+        openPath,
+      }),
+    ).rejects.toThrow(/Tool\.app.*executable/i)
+    expect(openPath).not.toHaveBeenCalled()
   })
 })

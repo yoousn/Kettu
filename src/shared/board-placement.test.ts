@@ -25,8 +25,8 @@ describe('board-placement and New session draft handoff', () => {
       expect(readNewSessionBoardMode('off')).toBe('off')
       expect(readNewSessionBoardMode('wide')).toBe('wide')
       expect(readNewSessionBoardMode('last')).toBe('last')
-      expect(readNewSessionBoardMode(undefined)).toBe('off')
-      expect(readNewSessionBoardMode('auto')).toBe('off')
+      expect(readNewSessionBoardMode(undefined)).toBe('wide')
+      expect(readNewSessionBoardMode('auto')).toBe('wide')
     })
   })
 

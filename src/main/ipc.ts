@@ -151,7 +151,7 @@ import type { IslandBridge } from './island/bridge'
 import { registerNativePluginIpc, type NativePluginIpcHost } from './native-plugins/ipc'
 import { registerConfigSyncIpc, type ConfigSyncIpcHost } from './sync/ipc'
 import { notifyTest, previewNotificationSound } from './notifications'
-import { openLocalFile, showLocalItem } from './open-file'
+import { openLocalFile, openLocalFolder, showLocalItem } from './open-file'
 import type { QuitFlow } from './quit'
 import type { HostMedia } from './host-media'
 import type { HostSessions } from './host-sessions'
@@ -1470,6 +1470,10 @@ export function registerIpcHandlers({
       ...(withinRoot !== undefined ? { withinRoot } : {}),
       allowedWslDistros: allowedWslDistros(),
     }),
+  )
+  // Opens an existing local directory inside the system file manager.
+  handle('shell:open-folder', 1, (_, target) =>
+    openLocalFolder(target, { allowedWslDistros: allowedWslDistros() }),
   )
 
   const editors = new Editors({ file: join(app.getPath('userData'), 'editors.json') })

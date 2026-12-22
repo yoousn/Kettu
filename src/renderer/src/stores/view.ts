@@ -639,6 +639,8 @@ interface ViewStore {
    * while `thread.autoHideFloatingBoard` is enabled (not persisted).
    */
   floatingBoardAutoHidden: Record<string, true>
+  /** Sessions whose floating board rail was explicitly closed by the user (overrides default-open). */
+  floatingBoardClosed: Record<string, true>
   /** Explicit board open/close override recorded on a New session draft panel before handoff (not persisted). */
   boardDraftChoice: Record<string, boolean>
   /** Session panels currently too narrow to show floating board cards beside the thread (not persisted). */
@@ -685,6 +687,7 @@ interface Persisted {
   newSessionBoardMode?: NewSessionBoardMode
   boardLastOpen?: boolean
   floatingBoardOpen?: Record<string, true>
+  floatingBoardClosed?: Record<string, true>
   /** One pane per column, the pane in focus; read back as the split a restart opens. */
   layout?: unknown
   /** Under a new name since the page went flat: every run saved the old grouping as it was. */
@@ -777,6 +780,7 @@ type SidePanels = Pick<
   | 'bottomTerminalOpen'
   | 'boardPlacement'
   | 'floatingBoardOpen'
+  | 'floatingBoardClosed'
 >
 
 /** Picks the nearest tab in `panel` other than `exclude`, or null when none remains. */
@@ -940,13 +944,17 @@ function savedPanels(from: Partial<Persisted>): SidePanels {
     !isTaskPanel(panel) &&
     !isNewSessionNoProjectPanel(panel)
   const floatingBoardOpen: Record<string, true> = {}
-  // Legacy persisted `floatingBoardClosed` opt-out entries are ignored now that floating boards
-  // start closed by default.
+  const floatingBoardClosed: Record<string, true> = {}
   if (from.floatingBoardOpen && typeof from.floatingBoardOpen === 'object') {
     for (const [panel, open] of Object.entries(from.floatingBoardOpen)) {
       if (open === true && canSavedPanelFloat(panel)) {
         floatingBoardOpen[panel] = true
       }
+    }
+  }
+  if (from.floatingBoardClosed && typeof from.floatingBoardClosed === 'object') {
+    for (const [panel, closed] of Object.entries(from.floatingBoardClosed)) {
+      if (closed === true && !floatingBoardOpen[panel]) floatingBoardClosed[panel] = true
     }
   }
   const panels = { sidePane, sideLast, sideTabs, sideOrder, sideDocs, sideDoc }
@@ -967,11 +975,13 @@ function savedPanels(from: Partial<Persisted>): SidePanels {
       'board',
       (panel) => {
         floatingBoardOpen[panel] = true
+        delete floatingBoardClosed[panel]
       },
       canSavedPanelFloat,
     )
   } else {
     for (const panel of Object.keys(floatingBoardOpen)) delete floatingBoardOpen[panel]
+    for (const panel of Object.keys(floatingBoardClosed)) delete floatingBoardClosed[panel]
   }
   return {
     sidePane,
@@ -985,6 +995,7 @@ function savedPanels(from: Partial<Persisted>): SidePanels {
     bottomTerminalOpen,
     boardPlacement,
     floatingBoardOpen,
+    floatingBoardClosed,
   }
 }
 
@@ -1064,6 +1075,7 @@ function remembered<T>(entries: Record<string, T>): Record<string, T> {
 const PANEL_MAPS = [
   'bottomTerminalOpen',
   'floatingBoardOpen',
+  'floatingBoardClosed',
   'sideOrder',
   'sideTabs',
   'sideDocs',
@@ -1178,6 +1190,7 @@ function serializePersistedView(state: ViewStore): string {
     newSessionBoardMode: state.newSessionBoardMode,
     boardLastOpen: state.boardLastOpen,
     floatingBoardOpen: ofKept(state.floatingBoardOpen),
+    floatingBoardClosed: ofKept(state.floatingBoardClosed),
     layout: saveLayout(state.layout),
     artifactsDisplay: state.artifactsView,
     marketplaceInstalledTab: state.marketplaceInstalledTab,
@@ -1239,6 +1252,7 @@ useViewStore.subscribe((state, previous) => {
     state.newSessionBoardMode === previous.newSessionBoardMode &&
     state.boardLastOpen === previous.boardLastOpen &&
     state.floatingBoardOpen === previous.floatingBoardOpen &&
+    state.floatingBoardClosed === previous.floatingBoardClosed &&
     state.layout === previous.layout &&
     state.artifactsView === previous.artifactsView &&
     state.marketplaceInstalledTab === previous.marketplaceInstalledTab
@@ -2320,6 +2334,7 @@ function handPanel(
   const sideDoc = handed(s.sideDoc, from, to)
   const sideFile = handed(s.sideFile, from, to)
   const bottomTerminalOpen = handed(s.bottomTerminalOpen, from, to)
+  const floatingBoardClosed = handed(s.floatingBoardClosed, from, to)
   const phone = isPhoneViewport()
   const isTargetFloating = isBoardFloatingNow(s, to, phone)
   const wasDockedBoardShown = sidePane[to] === 'board'
@@ -2390,6 +2405,8 @@ function handPanel(
     if (focusedPanel === to) sidePaneMaximized = false
   }
 
+  if (boardHandoff.floatingBoardOpen[to] === true) delete floatingBoardClosed[to]
+
   return {
     sidePane: nextSidePane,
     sideLast,
@@ -2400,6 +2417,7 @@ function handPanel(
     sideFile,
     bottomTerminalOpen,
     floatingBoardOpen: boardHandoff.floatingBoardOpen,
+    floatingBoardClosed,
     floatingBoardAutoHidden: boardHandoff.floatingBoardAutoHidden,
     narrowBoardPanels: boardHandoff.narrowBoardPanels,
     boardDraftChoice: boardHandoff.boardDraftChoice,
@@ -2440,6 +2458,11 @@ export function handDraftBoardPanel(from: string, to: string): void {
       phone,
     })
     const changes: Partial<ViewStore> = {}
+    const floatingBoardClosed = handed(s.floatingBoardClosed, from, to)
+    if (boardHandoff.floatingBoardOpen[to] === true) delete floatingBoardClosed[to]
+    if (from in s.floatingBoardClosed || to in s.floatingBoardClosed || to in floatingBoardClosed) {
+      changes.floatingBoardClosed = floatingBoardClosed
+    }
     if (boardHandoff.floatingBoardOpen !== s.floatingBoardOpen) {
       changes.floatingBoardOpen = boardHandoff.floatingBoardOpen
     }
@@ -4322,13 +4345,20 @@ export function toggleBoard(
     const autoHideEnabled = isAutoHideFloatingBoardEnabled()
     useViewStore.setState((s) => {
       const sidePanelOpen = visibleSidePane(s, sessionId, { phone }) !== undefined
+      const currentlyOpen = isFloatingBoardOpen(s, sessionId, false)
+      const next = open ?? !currentlyOpen
       const result = applyManualFloatingBoardChange(
         { open: s.floatingBoardOpen, autoHidden: s.floatingBoardAutoHidden },
         sessionId,
-        open,
+        next,
         { enabled: autoHideEnabled, sidePanelOpen },
       )
-      if (!result.changed && !result.shouldCollapseSidePanel) {
+      const nextClosed = withFloatingBoardOpen(s.floatingBoardClosed, sessionId, !result.nextOpen)
+      if (
+        !result.changed &&
+        !result.shouldCollapseSidePanel &&
+        nextClosed === s.floatingBoardClosed
+      ) {
         if (isNewSessionPanel(sessionId) && s.boardDraftChoice[sessionId] !== result.nextOpen) {
           return { boardDraftChoice: { ...s.boardDraftChoice, [sessionId]: result.nextOpen } }
         }
@@ -4340,6 +4370,7 @@ export function toggleBoard(
         ...(result.autoHidden !== s.floatingBoardAutoHidden
           ? { floatingBoardAutoHidden: result.autoHidden }
           : {}),
+        ...(nextClosed !== s.floatingBoardClosed ? { floatingBoardClosed: nextClosed } : {}),
         ...boardManualChange(s, sessionId, result.nextOpen),
       }
     })
@@ -5215,13 +5246,25 @@ function withFloatingBoardOpen(
 /** Whether the floating board rail is currently open for `panel`. */
 export function isFloatingBoardOpen(
   state: Pick<ViewStore, 'boardPlacement' | 'floatingBoardOpen'> &
-    Partial<Pick<ViewStore, 'botPagePanel' | 'sideTabs'>>,
+    Partial<
+      Pick<
+        ViewStore,
+        | 'botPagePanel'
+        | 'sideTabs'
+        | 'floatingBoardClosed'
+        | 'floatingBoardAutoHidden'
+        | 'narrowBoardPanels'
+      >
+    >,
   panel: string | null | undefined,
   phone = isPhoneViewport(),
 ): boolean {
-  return (
-    isBoardFloatingNow(state, panel, phone) && !!panel && state.floatingBoardOpen[panel] === true
-  )
+  if (!isBoardFloatingNow(state, panel, phone) || !panel) return false
+  if (state.floatingBoardClosed?.[panel] === true) return false
+  if (state.floatingBoardAutoHidden?.[panel] === true) return false
+  if (state.floatingBoardOpen[panel] === true) return true
+  if (state.narrowBoardPanels?.[panel] === true) return false
+  return true
 }
 
 /**
@@ -5283,6 +5326,7 @@ export function setBoardPlacement(
         sideDoc: undocked.sideDoc,
         floatingBoardOpen,
         floatingBoardAutoHidden: clearAllFloatingBoardAutoHidden(s.floatingBoardAutoHidden),
+        floatingBoardClosed: {},
         sidePaneMaximized: undocked.sidePaneMaximized,
       }
     }
@@ -5291,8 +5335,13 @@ export function setBoardPlacement(
     let sidePane = { ...s.sidePane }
     let sideTabs = { ...s.sideTabs }
     let sidePaneMaximized = s.sidePaneMaximized
-    for (const [panel, open] of Object.entries(s.floatingBoardOpen)) {
-      if (open !== true) continue
+    const panelsToDock = new Set<string>(
+      Object.entries(s.floatingBoardOpen)
+        .filter(([, open]) => open === true)
+        .map(([panel]) => panel),
+    )
+    if (focused && isFloatingBoardOpen(s, focused, false)) panelsToDock.add(focused)
+    for (const panel of panelsToDock) {
       sideTabs = withTab(sideTabs, panel, 'board')
       // A tab already in front stays there, with the board as another tab of its row.
       const shown = sidePane[panel]
@@ -5307,6 +5356,7 @@ export function setBoardPlacement(
       sideTabs,
       floatingBoardOpen: {},
       floatingBoardAutoHidden: clearAllFloatingBoardAutoHidden(s.floatingBoardAutoHidden),
+      floatingBoardClosed: {},
       sidePaneMaximized,
     }
   })

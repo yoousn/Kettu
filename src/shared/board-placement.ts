@@ -17,9 +17,9 @@ export function readBoardPlacement(value: unknown): BoardPlacement {
 /** Whether newly created sessions automatically open the right-hand session board. */
 export type NewSessionBoardMode = 'off' | 'wide' | 'last'
 
-/** Validates a persisted new-session board mode, defaulting existing and invalid values to `'off'`. */
+/** Validates a persisted new-session board mode, defaulting existing and invalid values to `'wide'`. */
 export function readNewSessionBoardMode(value: unknown): NewSessionBoardMode {
-  return value === 'wide' || value === 'last' ? value : 'off'
+  return value === 'off' || value === 'last' ? value : 'wide'
 }
 
 export interface FloatingBoardEligibility {
